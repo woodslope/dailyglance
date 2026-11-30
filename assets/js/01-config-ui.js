@@ -205,6 +205,7 @@ let state = {
     id: 'sh',
     mode: 'index',
     range: 90,
+    compactChartRange: null, // 手机捏合只改变可见根数，不改桌面的范围档位。
     viewport: { mode: 'latest', endIdx: -1, anchorIdx: -1 },
     lockIdx: -1,
     periodLocks: { daily: -1, weekly: -1 },

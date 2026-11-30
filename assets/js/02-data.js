@@ -910,6 +910,7 @@ function setLockIdx(idx) { state.lockIdx = idx; rememberPeriodLock(idx); }
 function getPeriodLock(period=state.period) { return state.periodLocks?.[period] ?? -1; }
 
 function getViewportLength() {
+    if (state.compactChartRange && state.period === 'daily' && isCompactMobileLayout()) return state.compactChartRange;
     return state.period === 'weekly' ? Math.ceil(state.range / 5) : state.range;
 }
 

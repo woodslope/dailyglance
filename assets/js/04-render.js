@@ -14,6 +14,15 @@ function shouldRenderCompactMainChartOnly() {
     return typeof isCompactMobileLayout === 'function' && isCompactMobileLayout();
 }
 
+function updateCompactChartMeta(labels = []) {
+    const dates = document.getElementById('compactChartDates');
+    const count = document.getElementById('compactChartCount');
+    const title = labels.length ? `日K · ${labels[0]} 至 ${labels[labels.length - 1]}` : '日K';
+    const days = labels.length ? `${labels.length} 个交易日 · ` : '';
+    if (dates && dates.textContent !== title) dates.textContent = title;
+    if (count && count.textContent !== days) count.textContent = days;
+}
+
 function clearSecondaryChartInstances() {
     SECONDARY_CHART_TARGETS.forEach(([key, id]) => {
         const chart = Chart.getChart(id);
@@ -23,13 +32,14 @@ function clearSecondaryChartInstances() {
 }
 
 function clearCharts(reason = 'empty'){
+    if (shouldRenderCompactMainChartOnly()) updateCompactChartMeta();
     const positionLegend = document.getElementById('chartPositionLegend');
     if (positionLegend) positionLegend.hidden = true;
     cancelChartInteraction('clear-charts');
-    for (const id of ['freezeBadge', 'crosshairOverlay', 'crosshairHLine']) {
-        const overlay = document.getElementById(id);
-        if (overlay?.style) overlay.style.display = 'none';
-    }
+    const badge = document.getElementById('freezeBadge');
+    if (badge?.style) badge.style.display = 'none';
+    // 与 updateCrosshairOverlay 共用 active 开关，重绘后才能重新显示选中线。
+    document.querySelectorAll('#crosshairOverlay, #crosshairHLine').forEach(el => el.classList.remove('active'));
     CHART_CANVAS_IDS.forEach(id => { const c = Chart.getChart(id); if(c) c.destroy(); });
     state.charts = {};
     document.querySelectorAll('.empty-hint').forEach(el => el.remove());
@@ -351,6 +361,8 @@ let chartPointerResetBound = false;
 let chartDragPanBound = false;
 let chartDragPanRAF = 0;
 let chartDragPan = null;
+let chartPinch = null;
+const COMPACT_MIN_BARS = 15;
 let chartHoverSuppressUntil = 0;
 let chartDragSidebarTimer = 0;
 let chartDragSidebarLastAt = 0;
@@ -387,6 +399,7 @@ function cancelChartDragPan(reason = '') {
 }
 
 function cancelChartInteraction(reason = '') {
+    discardCompactChartPinch();
     cancelPendingChartHoverSelection();
     cancelChartDragPan(reason);
     chartHoverSuppressUntil = Date.now() + 120;
@@ -418,7 +431,7 @@ function isChartInteractionBlocked() {
 }
 
 function isChartInteractionActive() {
-    return chartInteractionBlocked || !!chartDragPan;
+    return chartInteractionBlocked || !!chartDragPan || !!chartPinch;
 }
 
 function shouldIgnoreChartInteractionEvent(event) {
@@ -494,7 +507,107 @@ function getChartPanBarWidth() {
     const xScale = chart?.scales?.x;
     if (!labels.length || !xScale) return 0;
     const width = xScale.width || Math.max(0, (xScale.right || 0) - (xScale.left || 0));
-    return width > 0 ? width / labels.length : 0;
+    const intervals = shouldRenderCompactMainChartOnly() ? Math.max(1, labels.length - 1) : labels.length;
+    return width > 0 ? width / intervals : 0;
+}
+
+function snapshotCompactChartWindow(data) {
+    return { lockIdx: state.lockIdx, isFrozen: state.isFrozen, viewport: { ...state.viewport }, range: state.compactChartRange,
+        latest: state.lockIdx === data.length - 1 && state.viewport.mode === 'latest' };
+}
+
+function restoreCompactChartWindow(snapshot, data) {
+    state.compactChartRange = snapshot.range;
+    if (snapshot.latest) {
+        applyHistoryNavigationState({ lockIdx: data.length - 1, isFrozen: false });
+        resetViewportToLatest(data);
+    } else {
+        applyHistoryNavigationState(snapshot);
+        state.viewport = snapshot.viewport;
+    }
+}
+
+// 移窗和缩放共用同一约束：先定窗口，选中日仅在出界时贴到最近的可见边缘。
+function setCompactChartWindow(data, start, length, selectedIdx) {
+    const before = getVisibleRange(data);
+    start = Math.max(0, Math.min(data.length - length, Math.round(start)));
+    if (before.start === start && before.length === length) return false;
+    const end = start + length - 1;
+    const idx = Math.max(start, Math.min(end, selectedIdx));
+    if (before.length !== length) state.compactChartRange = length;
+    applyHistoryNavigationState({ lockIdx: idx, isFrozen: idx < data.length - 1 });
+    if (state.isFrozen) state.viewport = { mode: 'pan', endIdx: end, anchorIdx: idx };
+    else resetViewportToLatest(data);
+    return true;
+}
+
+function compactPinchMetrics(touches, chart) {
+    const a = touches[0], b = touches[1];
+    const x = chart.scales.x;
+    const midX = (a.clientX + b.clientX) / 2 - chart.canvas.getBoundingClientRect().left;
+    return { distance: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
+        fraction: Math.max(0, Math.min(1, (midX - x.left) / x.width)) };
+}
+
+function discardCompactChartPinch() {
+    if (chartPinch?.frame) cancelAnimationFrame(chartPinch.frame);
+    chartPinch = null;
+}
+
+function startCompactChartPinch(event) {
+    if (chartPinch) {
+        if (event.touches.length > 2) finishCompactChartPinch(true);
+        return;
+    }
+    if (!shouldRenderCompactMainChartOnly() || event.touches.length !== 2 || shouldIgnoreChartInteractionEvent(event)) return;
+    const chart = state.charts.main, data = getActiveData();
+    if (!data?.length || !chart?.scales?.x?.width || event.touches[0].target !== chart.canvas || event.touches[1].target !== chart.canvas) return;
+    event.preventDefault();
+    const initial = compactPinchMetrics(event.touches, chart);
+    const range = getVisibleRange(data);
+    chartPinch = { chart, initial, current: initial, length: range.length, anchor: range.start + initial.fraction * (range.length - 1),
+        selectedIdx: state.lockIdx, original: chartDragPan?.original || snapshotCompactChartWindow(data),
+        changed: !!chartDragPan?.didPan, frame: 0 };
+    cancelChartDragPan('pinch'); // 双指接管后，余下一指抬起不能被当成轻点。
+    suppressChartHoverSelection();
+}
+
+function applyCompactChartPinch() {
+    const pinch = chartPinch;
+    if (!pinch) return;
+    pinch.frame = 0;
+    const data = getActiveData();
+    if (!data?.length || state.charts.main !== pinch.chart || !shouldRenderCompactMainChartOnly()) return;
+    const bars = 1 + (pinch.length - 1) * pinch.initial.distance / pinch.current.distance;
+    const length = Math.min(data.length, Math.max(COMPACT_MIN_BARS, Math.round(bars)));
+    if (setCompactChartWindow(data, pinch.anchor - pinch.current.fraction * (length - 1), length, pinch.selectedIdx)) {
+        pinch.changed = true;
+        drawViewport({ interaction: true });
+    }
+}
+
+function moveCompactChartPinch(event) {
+    if (!chartPinch || event.touches.length !== 2) return;
+    event.preventDefault();
+    chartPinch.current = compactPinchMetrics(event.touches, chartPinch.chart);
+    if (!chartPinch.frame) chartPinch.frame = requestAnimationFrame(applyCompactChartPinch);
+}
+
+function finishCompactChartPinch(cancelled) {
+    const pinch = chartPinch;
+    if (!pinch) return;
+    if (pinch.frame) {
+        cancelAnimationFrame(pinch.frame);
+        if (!cancelled) applyCompactChartPinch();
+    }
+    chartPinch = null;
+    if (pinch.changed) {
+        if (cancelled) {
+            restoreCompactChartWindow(pinch.original, getActiveData());
+            drawViewport({ interaction: true });
+        }
+        safeUpdateSidebar();
+    }
 }
 
 function cancelChartDragPanFrame() {
@@ -555,7 +668,11 @@ function applyChartDragPan(force = false) {
 
     const activeData = getActiveData();
     if (!activeData || !activeData.length) return;
-    if (panViewportByBars(deltaBars, activeData)) {
+    const compact = !!chartDragPan.original;
+    const range = compact && getVisibleRange(activeData);
+    const moved = compact ? setCompactChartWindow(activeData, range.start - deltaBars, range.length, chartDragPan.original.lockIdx)
+        : panViewportByBars(deltaBars, activeData);
+    if (moved) {
         chartDragPan.lastAppliedX += deltaBars * barWidth;
         chartDragPan.didPan = true;
         const frameNow = Date.now();
@@ -564,11 +681,11 @@ function applyChartDragPan(force = false) {
         drawViewport({ interaction: true, updateSecondary });
         if (updateSecondary) chartDragSecondaryLastAt = frameNow;
         scheduleChartDragSidebarUpdate();
-    }
+    } else if (compact) chartDragPan.lastAppliedX = chartDragPan.currentX;
 }
 
 function startChartDragPan(event) {
-    if (shouldIgnoreChartInteractionEvent(event)) return;
+    if (chartPinch || shouldIgnoreChartInteractionEvent(event)) return;
     if (event?.button != null && event.button !== 0) return;
     const inputKind = event?.pointerId != null ? 'pointer' : 'mouse';
     const compact = shouldRenderCompactMainChartOnly();
@@ -595,10 +712,7 @@ function startChartDragPan(event) {
         pointerCaptured: false,
         sourceCanvas,
         canPan: activeData.length > getViewportLength(),
-        startLockIdx: state.lockIdx,
-        startFrozen: state.isFrozen,
-        startViewport: { ...state.viewport },
-        startedAtLatest: state.lockIdx === activeData.length - 1 && state.viewport.mode === 'latest',
+        original: compact ? snapshotCompactChartWindow(activeData) : null,
         inputKind
     };
 }
@@ -644,14 +758,7 @@ function finishChartDragPan(event) {
     // 手机页面滚动会取消pointer；未判定为横拖的抖动不能被force结算。
     if (!compact || (drag.pointerCaptured && !cancelled)) applyChartDragPan(true);
     if (compact && cancelled && drag.didPan) {
-        const data = getActiveData();
-        if (drag.startedAtLatest) {
-            applyHistoryNavigationState({lockIdx:data.length-1,isFrozen:false});
-            resetViewportToLatest(data);
-        } else {
-            applyHistoryNavigationState({lockIdx:drag.startLockIdx,isFrozen:drag.startFrozen});
-            state.viewport = drag.startViewport;
-        }
+        restoreCompactChartWindow(drag.original, getActiveData());
         drawViewport({interaction:true,updateSecondary:true});
     }
     chartDragPan = null;
@@ -720,6 +827,11 @@ function bindChartDragPan() {
     target.addEventListener('pointerup', finishChartDragPan);
     target.addEventListener('pointercancel', finishChartDragPan);
     target.addEventListener('lostpointercapture', finishChartDragPan);
+    // 只拦截始于主图的两指手势，单指纵滑继续交给浏览器。
+    target.addEventListener('touchstart', startCompactChartPinch, { passive: false });
+    target.addEventListener('touchmove', moveCompactChartPinch, { passive: false });
+    target.addEventListener('touchend', () => finishCompactChartPinch(false));
+    target.addEventListener('touchcancel', () => finishCompactChartPinch(true));
     target.addEventListener('mousedown', startChartDragPan);
     target.addEventListener('wheel', handleChartWheelPan, { passive: false });
     document.addEventListener('mousemove', moveChartDragPan);
@@ -930,6 +1042,7 @@ function renderChartViewport(perfTrace, options = {}) {
     uc('main', 'mainChart', { type: 'line', data: { labels, datasets: ds }, options: mainOpts, plugins: [localAlignPlugin, bsMarkerPlugin, freezePlugin] });
 
     if (shouldRenderCompactMainChartOnly()) {
+        updateCompactChartMeta(labels);
         clearSecondaryChartInstances();
         PERF.end(perfTrace, { points: slice.length, charts: 'main-only' });
         updateFreezeBadge();

@@ -1027,12 +1027,14 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
     .dailyglance-app .chart-toolbar #btnBacktest { display: none !important; }
     .dailyglance-app .mobile-chart-meta {
         display: flex;
-        align-items: center;
+        flex-direction: column;
+        justify-content: center;
         min-height: 36px;
         color: var(--text-main);
         font-size: var(--text-lg);
         font-weight: 800;
     }
+    .dailyglance-app .mobile-chart-meta small { color: var(--text-dim); font-size: var(--text-sm); font-weight: 400; }
     .dailyglance-app .toolbar-left { flex: 1 1 auto; }
     .dailyglance-app .toolbar-right { margin-left: auto; }
     .dailyglance-app #updateDataBtn { width: 36px; height: 36px; }

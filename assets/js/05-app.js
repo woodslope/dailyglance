@@ -2797,6 +2797,7 @@ function bindResponsiveLayoutChange() {
         const nextCompact = Boolean(event.matches);
         if (nextCompact === compact) return;
         compact = nextCompact;
+        if (typeof isChartInteractionActive === 'function' && isChartInteractionActive()) cancelChartInteraction('layout-change');
         requestAnimationFrame(() => {
             if (nextCompact) {
                 const previousPeriod = state.period;
@@ -2817,6 +2818,10 @@ function bindResponsiveLayoutChange() {
                 if (state.tab === 'external') openMarketWorkspace('index');
             }
             if (typeof drawViewport === 'function' && getActiveData()?.length) {
+                if (state.compactChartRange && state.isFrozen) {
+                    const range = getVisibleRange();
+                    if (state.lockIdx < range.start || state.lockIdx > range.end) anchorViewportAt(state.lockIdx);
+                }
                 drawViewport();
                 // 折叠默认值与分析区布局随断点重建，不保留桌面的隐藏控件状态。
                 renderCache.clear();

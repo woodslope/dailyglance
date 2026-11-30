@@ -15,9 +15,9 @@
 <link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="assets/icons/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/icons/favicon.png">
-<script src="assets/vendor/chart.umd.min.js?v=20261127-01"></script>
+<script src="assets/vendor/chart.umd.min.js?v=20261130-01"></script>
 <script>window.Chart || document.write('<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"><\/script>')</script>
-<link rel="stylesheet" href="assets/css/dailyglance.css?v=20261127-01">
+<link rel="stylesheet" href="assets/css/dailyglance.css?v=20261130-01">
 </head>
 <body class="dailyglance-app">
 
@@ -135,7 +135,7 @@
     <section class="chart-section">
         <div class="chart-toolbar">
             <div class="toolbar-left">
-                <div class="mobile-chart-meta" aria-label="手机端图表范围：近90日日K线">近90日 · 日K</div>
+                <div class="mobile-chart-meta"><span id="compactChartDates">日K</span><small><span id="compactChartCount"></span>双指缩放 · 单指平移</small></div>
                 <div class="segmented-control" id="periodTabs">
                     <button type="button" class="seg-btn active" data-period="daily" aria-pressed="true">日线</button>
                     <button type="button" class="seg-btn" data-period="weekly" aria-pressed="false">周线</button>
@@ -299,19 +299,19 @@
 </main>
 
 <div id="toastContainer"></div>
-<script src="assets/js/00-strategy-config.js?v=20261127-01"></script>
-<script src="assets/js/01-config-ui.js?v=20261127-01"></script>
-<script src="assets/js/02-data.js?v=20261127-01"></script>
-<script src="assets/js/02-observation-data.js?v=20261127-01"></script>
-<script src="assets/js/03-calculations.js?v=20261127-01"></script>
-<script src="assets/js/03-explain.js?v=20261127-01"></script>
-<script src="assets/js/03-summary.js?v=20261127-01"></script>
-<script src="assets/js/03-wave-regime.js?v=20261127-01"></script>
-<script src="assets/js/03-wave-rejection.js?v=20261127-01"></script>
-<script src="assets/js/03-decision.js?v=20261127-01"></script>
-<script src="assets/js/04-render.js?v=20261127-01"></script>
-<script src="assets/js/05-app.js?v=20261127-01"></script>
-<script src="assets/js/06-settings.js?v=20261127-01"></script>
-<script src="assets/js/07-refresh-controller.js?v=20261127-01"></script>
+<script src="assets/js/00-strategy-config.js?v=20261130-01"></script>
+<script src="assets/js/01-config-ui.js?v=20261130-01"></script>
+<script src="assets/js/02-data.js?v=20261130-01"></script>
+<script src="assets/js/02-observation-data.js?v=20261130-01"></script>
+<script src="assets/js/03-calculations.js?v=20261130-01"></script>
+<script src="assets/js/03-explain.js?v=20261130-01"></script>
+<script src="assets/js/03-summary.js?v=20261130-01"></script>
+<script src="assets/js/03-wave-regime.js?v=20261130-01"></script>
+<script src="assets/js/03-wave-rejection.js?v=20261130-01"></script>
+<script src="assets/js/03-decision.js?v=20261130-01"></script>
+<script src="assets/js/04-render.js?v=20261130-01"></script>
+<script src="assets/js/05-app.js?v=20261130-01"></script>
+<script src="assets/js/06-settings.js?v=20261130-01"></script>
+<script src="assets/js/07-refresh-controller.js?v=20261130-01"></script>
 </body>
 </html>
