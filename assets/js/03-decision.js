@@ -1717,6 +1717,7 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
     let governanceReason = '';
     let governanceBlockReason = '';
     let upperRejectionApplied = false;
+    let appliedPeakCap = null;
 
     // 迁移期不为历史持仓倒推建仓事实；只有新治理创建的生命周期才接管后续加减仓。
     if (prevPos > 0 && !lifecycle) {
@@ -1922,6 +1923,7 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
         if (candidate?.wavePeak?.confirmed === true && position > 0) {
             const peakStep = Math.max(30, getLowerWavePositionStep(prevPos));
             if (position > peakStep) {
+                appliedPeakCap = { requestedPosition: position, limit: peakStep };
                 position = peakStep;
                 governanceReason = (candidate.wavePeak.reason || '触及日线或周线压力并出现长上影弱收盘，按波峰确认防守')
                     + (position < prevPos ? '，已有仓位降至' : '，本日不加仓并保持') + position + '%';
@@ -1989,6 +1991,7 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
             lifecycle, stage: lifecycle?.stage || (position > 0 ? 'holding' : 'flat'), positionLayer: position,
             frozenLocalDefense: lifecycle?.localDefense ?? null, frozenHardDefense: lifecycle?.hardDefense ?? null,
             entryDefense: lifecycle?.entryDefense ?? null, entryDefenseSource: lifecycle?.entryDefenseSource || '',
+            ...(candidate?.wavePeak?.confirmed && { appliedPeakCap }),
             supportSource: lifecycle?.supportSource || '', appliedRegimeCap, mainEvent: governanceReason, blockReason: governanceBlockReason, nextCondition
         }
     }, strategy);

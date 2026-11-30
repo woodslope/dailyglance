@@ -1193,7 +1193,7 @@ function renderStatusTooltipAttrs(detail = '') {
 }
 
 function generateAnalysisHTML(idx, full, meta) {
-    const fmt = v => v ? v.toFixed(2) : '--';
+    const fmt = value => value > 0 ? formatPriceLevel(value) : '--';
     if (!full || !full[idx]) return '';
 
     const isIndexMode = state.mode === 'index';
@@ -1241,23 +1241,16 @@ function generateAnalysisHTML(idx, full, meta) {
     const decision = full[idx]?._decision; 
     if (!decision) return ''; 
     const noviceSummary = getNoviceDecisionSummary(meta, decision, state.mode);
-    let panelClass = 'panel-neutral';
-    const a = decision.simpleAction;
-    
-    if (['清仓离场', '执行离场', '规避风险'].includes(a)) { panelClass = 'panel-bear'; } 
-    else if (['防守减仓', '谨慎持有'].includes(a)) { panelClass = 'panel-warn'; } 
-    else if (['轻仓建仓', '缓慢加仓', '轻仓持有'].includes(a)) { panelClass = 'panel-info'; } 
-    else if (['积极建仓', '顺势加仓', '顺势抱单', '积极持有'].includes(a)) { panelClass = 'panel-bull'; }
-
+    const facts = noviceSummary.positionFacts;
+    const tone = facts.kind === 'exit' ? 'bear' : facts.kind === 'reduce' ? 'warn'
+        : facts.isIncrease ? (facts.position <= 30 ? 'info' : 'bull')
+        : ({'text-bear':'bear','text-warn':'warn','text-info':'info','text-bull':'bull'})[decision.simpleColorClass] || 'neutral';
+    const panelClass = `panel-${tone}`;
     const cooldownHtml = meta.inCooldown ? '<div class="cooldown-ribbon">防守冷静期</div>' : '';
     const titleHtml = getConclusionTitleHTML(isIndexMode);
-    const previousPosition = decision.prevAdv;
-    const showPreviousPosition = Number.isFinite(previousPosition) && previousPosition > 0 && previousPosition <= 100
-        && Number.isFinite(decision.position) && decision.position >= 0 && decision.position <= 100
-        && previousPosition !== decision.position;
     const positionLabel = (isIndexMode ? '当前风险仓位' : '策略参考仓位') + (full[idx]?._isLive ? '（临时）' : '');
-    const previousPositionHtml = showPreviousPosition
-        ? `<span class="position-change-from">${escapeHTML(`${previousPosition}%`)} → </span>`
+    const previousPositionHtml = facts.showPrevious
+        ? `<span class="position-change-from">${escapeHTML(`${facts.previousPosition}%`)} → </span>`
         : '';
     const positionWhyLabel = `为什么是${noviceSummary.positionText}`;
     const whyText = noviceSummary.why || noviceSummary.reason;
@@ -1284,7 +1277,7 @@ function generateAnalysisHTML(idx, full, meta) {
                 <div class="kicker conclusion-state-kicker">${escapeHTML(noviceSummary.state)}</div>
             </div>
             <div class="action-line">
-                <div class="action-name ${decision.simpleColorClass}">${escapeHTML(noviceSummary.action)}</div>
+                <div class="action-name ${tone === 'neutral' ? 'text-dim' : `text-${tone}`}">${escapeHTML(noviceSummary.action)}</div>
                 <div class="action-cap">
                     <span class="text-dim">${positionLabel}</span>
                     <strong class="mono text-main">${previousPositionHtml}${escapeHTML(noviceSummary.positionText)}</strong>

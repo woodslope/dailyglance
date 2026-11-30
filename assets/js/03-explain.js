@@ -462,6 +462,36 @@ function getRiskCoefficientText(risk = {}) {
     return `风险最高允许${cap}%${evidence.length ? `（${evidence.join('、')}）` : ''}`;
 }
 
+// 先读事件事实；只有缺少事件类型的旧记录才兼容已知的完整句式。
+function getWaveStructureExitFact(decision) {
+    const wave = decision?.waveContext, event = decision?.waveRejectionProtection;
+    if (!wave?.inScope || !(decision.prevAdv > 0 && decision.position === 0)) return null;
+    if (event?.eventType && event.eventType !== 'none') {
+        if (event.status !== 'triggered' || event.eventType !== 'structure_hard_break') return null;
+        const label = event.defenseType === 'box-lower-edge' ? '箱体下沿防守位'
+            : event.defenseType === 'frozen-hard' ? '冻结硬防守位' : '结构防守位';
+        return { label, price: Number.isFinite(event.hardDefense) && event.hardDefense > 0 ? formatPriceLevel(event.hardDefense) : '' };
+    }
+    const legacy = /^收盘跌破(冻结硬防守位|箱体下沿)(\d+(?:\.\d+)?)，(?:横盘)?结构失效归零$/.exec(wave.mainEvent || '');
+    return legacy ? { label:legacy[1], price:legacy[2] } : null;
+}
+
+function getWaveEntryBlockText(decision) {
+    const wave = decision?.waveContext;
+    if (!wave?.inScope || decision.prevAdv !== 0 || decision.position !== 0) return '';
+    const reasons = { 'unknown-regime':'环境数据未知', 'entry-qualification':'未满足首次建仓资格', 'defense-distance':'首次建仓防守距离未通过检查' };
+    if (Object.hasOwn(wave, 'blockReason')) return Object.hasOwn(reasons, wave.blockReason) ? wave.mainEvent || reasons[wave.blockReason] : '';
+    return /^(?:首次建仓资格不足|(?:上涨|横盘|下跌|过渡)环境未满足首次建仓资格|环境数据未知，暂不建立新仓)$/.test(wave.mainEvent || '') ? wave.mainEvent : '';
+}
+
+// 空仓等待的是本次未通过的建仓检查，不是持仓后的加仓目标。
+function getWaveEntryRetryCondition(wave) {
+    if (wave.blockReason === 'defense-distance') return '等有效买点满足建仓条件，且参考建仓价不低于防守位、两者距离不超过本次上限';
+    if (wave.blockReason === 'unknown-regime') return '等环境数据齐备，并重新通过首次建仓检查';
+    if (wave.regime === 'down') return '等出现符合当前环境的首次建仓信号';
+    return wave.nextCondition || '等待当前环境完成确认';
+}
+
 function getStockPositionChangeDetails(meta, decision, signalCause, previousPosition, position, mode = 'stock') {
     const isIndex = mode === 'index';
     const scoreName = isIndex ? '指数动能积分' : '买入积分';
@@ -480,9 +510,7 @@ function getStockPositionChangeDetails(meta, decision, signalCause, previousPosi
     const isIncrease = position > previousPosition;
     const isReduce = previousPosition > 0 && position > 0 && position < previousPosition;
     const isExit = previousPosition > 0 && position === 0;
-    const waveStructureExit = !isIndex
-        && isExit
-        && /收盘跌破冻结硬防守位/.test(String(decision?.waveContext?.mainEvent || ''));
+    const waveStructureExit = !isIndex && getWaveStructureExitFact(decision);
     const path = [];
     let hasLimiter = false;
 
@@ -502,8 +530,8 @@ function getStockPositionChangeDetails(meta, decision, signalCause, previousPosi
 
     const referenceTarget = Number.isFinite(basePosition) ? basePosition : Math.max(previousPosition, position);
     const marketGate = decision?.marketGate || {};
-    const isCriticalExit = ['清仓防守', '强离场'].includes(exitLevel)
-        || ['清仓离场', '规避风险'].includes(decision?.simpleAction);
+    const isCriticalExit = position === 0 && ([EXIT_STATE.HARD, EXIT_STATE.STRONG].includes(getDecisionExitStateCode(decision))
+        || hasDecisionActionFlag(decision, 'hard-or-avoid'));
     if (isCriticalExit) {
         hasLimiter = true;
         path.length = 0;
@@ -571,7 +599,7 @@ function getStockPositionChangeDetails(meta, decision, signalCause, previousPosi
         const triggerText = exitNames.length
             ? `出现${exitNames.join('、')}`
             : (waveStructureExit
-                ? decision.waveContext.mainEvent
+                ? `收盘跌破${waveStructureExit.label}${waveStructureExit.price}`
                 : (basePosition <= 0 ? `买入积分降至 ${scoreText}，原持仓依据失效` : getPlainDisplayText(decision?.exit?.detail || '离场条件成立')));
         reason = triggerText;
     }
@@ -582,6 +610,8 @@ function getStockPositionChangeDetails(meta, decision, signalCause, previousPosi
     const zeroBase = position === 0 && basePosition === 0 && !hasLimiter;
     const positionExplanation = zeroBase
         ? `当前${basePositionLabel}为0%，没有可执行的持仓档位；因此${finalChangeText}`
+        : !isIndex && !hasLimiter && decision?.waveContext?.inScope && decision?.wavePeak?.confirmed && position > 0 && position === previousPosition
+        ? `沿用上一交易日的${position}%策略参考仓位，本次没有调仓`
         : unchangedTarget
         ? `信号对应的目标${currentPositionLabel}仍为${position}%，本次维持不变`
         : (emptyPosition
@@ -716,7 +746,7 @@ function getWaveExpiryObservationFailureContext(observation, meta, exit) {
     return { code: 'observation-expired', observedDays: age, text: `${prefix}，接管条件未全部满足` };
 }
 
-function getSignalLifecycleTransition(meta, decision, mode = 'stock') {
+function getSignalLifecycleTransition(meta, decision, mode = 'stock', facts = getConclusionPositionFacts(decision)) {
     const hard = getTodaySignalInvalidations(meta, 'price-break');
     const local = getTodaySignalInvalidations(meta, 'local-price-break');
     const soft = getTodaySignalInvalidations(meta, 'kdj-dead-cross');
@@ -729,8 +759,7 @@ function getSignalLifecycleTransition(meta, decision, mode = 'stock') {
     const scoreDelta = fromScore > currentScore
         ? `${scoreName}由${fromScore}/${threshold}降至${currentScore}/${threshold}`
         : `${scoreName}当前为${currentScore}/${threshold}`;
-    const position = Number(decision?.position) || 0;
-    const previousPosition = Number(decision?.prevAdv) || 0;
+    const { position, previousPosition } = facts;
     const currentClose = Number(meta?.currentClose);
     const effectiveDefense = getDecisionDefenseDisplay(decision);
     const frozenHardDefense = effectiveDefense?.level ?? Number(decision?.waveContext?.frozenHardDefense);
@@ -813,8 +842,11 @@ function getSignalLifecycleTransition(meta, decision, mode = 'stock') {
     if (soft.length) {
         const lostScore = soft.reduce((sum, item) => sum + (Number(item?.score) || 0), 0);
         const indexPositionLabel = position <= 30 ? '低风险暴露' : '风险仓位';
-        let actionText = mode === 'index' ? `当前保持${position}%${indexPositionLabel}观察` : `当前保持${position}%试探仓观察`;
-        if (decision?.softSignalGrace?.applied) {
+        let actionText = mode === 'index' ? `当前保持${position}%${indexPositionLabel}观察` : `当前保持${position}%${position <= 30 ? '试探仓' : '仓位'}观察`;
+        if (facts.kind !== 'hold') {
+            actionText = facts.kind === 'flat' ? (mode === 'index' ? '当前风险仓位保持0%' : '当前继续空仓')
+                : formatPositionChangeClause(previousPosition, position, mode === 'index' ? '风险仓位' : '策略参考仓位');
+        } else if (decision?.softSignalGrace?.applied) {
             actionText = mode === 'index'
                 ? `价格尚未跌破信号防守位，${position}%${indexPositionLabel}保留${decision.softSignalGrace.days}个交易日观察`
                 : `价格尚未跌破信号防守位，${position}%试探仓保留${decision.softSignalGrace.days}个交易日观察`;
@@ -844,17 +876,12 @@ function getStockInvalidCondition(meta, decision, position, hasWarning) {
     const structureLevel = Number(b11Defense?.structureLevel);
     const structureDateText = b11Defense?.structureDate ? `（${b11Defense.structureDate}确认）` : '';
     const hasB11StructureDefense = Number.isFinite(structureLevel);
-    const waveEntryBlocked = position === 0
-        && Number(currentScore) >= Number(threshold)
-        && decision?.waveContext?.inScope
-        && decision.waveContext.mainEvent;
-    const waveStructureExit = position === 0
-        && Number(decision?.prevAdv) > 0
-        && /收盘跌破冻结硬防守位/.test(String(decision?.waveContext?.mainEvent || ''));
+    const waveEntryBlocked = getWaveEntryBlockText(decision);
+    const waveStructureExit = getWaveStructureExitFact(decision);
 
     // 结构硬防守离场优先于“积分达标但暂不建仓”，否则会把已持仓归零误写成普通建仓等待。
     if (waveStructureExit) {
-        return `已跌破冻结硬防守位并完成结构离场；待买入积分重新达到 ${threshold}/${threshold}、重新形成有效结构后，才重新考虑。若再次跌破新的结构防守位或出现离场信号，继续空仓。`;
+        return `已跌破${waveStructureExit.label}并完成结构离场；待买入积分重新达到 ${threshold}/${threshold}、重新形成有效结构后，才重新考虑。若再次跌破新的结构防守位或出现离场信号，继续空仓。`;
     }
 
     if (position === 0 && hasB11StructureDefense && b11Defense?.hardInvalidated) {
@@ -862,9 +889,9 @@ function getStockInvalidCondition(meta, decision, position, hasWarning) {
     }
 
     if (waveEntryBlocked) {
-        const nextCondition = decision.waveContext.nextCondition || '等待当前环境完成确认';
+        const nextCondition = getWaveEntryRetryCondition(decision.waveContext);
         const stopGuard = canShowStop ? `若继续跌破防守位 ${stopText}，继续空仓观望。` : '若继续出现防守信号，继续空仓观望。';
-        return `${nextCondition}后再考虑开仓；当前买入积分已达到 ${currentScore}/${threshold}。${stopGuard}`;
+        return `${nextCondition}后再考虑开仓；当前买入积分为 ${currentScore}/${threshold}。${stopGuard}`;
     }
 
     const effectiveDefense = getDecisionDefenseDisplay(decision);
@@ -1016,15 +1043,8 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
     const stop = formatPriceLevel(decision?.waveContext?.inScope
         ? getDecisionDefenseDisplay(decision)?.level : decision?.risk?.stop);
     const stopText = stop === '--' ? '防守位' : `防守位${stop}`;
-    const waveEntryBlocked = position === 0
-        && Number.isFinite(currentScore)
-        && Number.isFinite(numericThreshold)
-        && currentScore >= numericThreshold
-        && decision?.waveContext?.inScope
-        && decision.waveContext.mainEvent;
-    const waveStructureExit = position === 0
-        && Number(decision?.prevAdv) > 0
-        && /收盘跌破冻结硬防守位/.test(String(decision?.waveContext?.mainEvent || ''));
+    const waveEntryBlocked = getWaveEntryBlockText(decision);
+    const waveStructureExit = getWaveStructureExitFact(decision);
     if (getExitStateCode(decision?.exit) === EXIT_STATE.STRONG || getExitStateCode(decision?.exit) === EXIT_STATE.HARD) {
         return `${getStrongExitCooldownText(meta)}；期满且${scoreText}后，才重新考虑买入。若再次出现离场信号或跌破${stopText}，继续空仓。`;
     }
@@ -1089,14 +1109,17 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
                 : (stagedEntry && position <= 30
                     ? '出现新的有效回踩或反转确认，并通过风险、环境与防守检查后，再评估50%确认仓'
                     : `${addCondition}并通过当前环境确认后，再评估提高仓位`));
+        if (decision.wavePeak?.confirmed && position <= decision.prevAdv) {
+            return `若收盘跌破${effectiveDefense.label}${formatPriceLevel(effectiveDefense.level)}，按结构破位离场；其他离场信号与观察失败仍优先。${upwardCondition}。`;
+        }
         return `守住${effectiveDefense.label}${formatPriceLevel(effectiveDefense.level)}；${upwardCondition}。若收盘跌破该防守位，结构失效离场；其他离场信号与观察失败仍优先。`;
     }
     if (waveStructureExit) {
-        return `当前已跌破冻结硬防守位并完成结构离场；待买入积分重新达到${threshold}/${threshold}、重新形成有效结构后，才考虑建仓。若再次跌破新的结构防守位或出现离场信号，继续空仓。`;
+        return `当前已跌破${waveStructureExit.label}并完成结构离场；待买入积分重新达到${threshold}/${threshold}、重新形成有效结构后，才考虑建仓。若再次跌破新的结构防守位或出现离场信号，继续空仓。`;
     }
     if (waveEntryBlocked) {
-        const nextCondition = decision.waveContext.nextCondition || '等待当前环境完成确认';
-        return `${nextCondition}后再考虑开仓；当前买入积分已达标。若跌破${stopText}或出现离场信号，继续空仓。`;
+        const nextCondition = getWaveEntryRetryCondition(decision.waveContext);
+        return `${nextCondition}后再考虑开仓。若跌破${stopText}或出现离场信号，继续空仓。`;
     }
     if (defense?.hardInvalidated) {
         return `${scoreText}且重新站回结构防守位后，才考虑买入或加仓；若再次收盘跌破结构防守位或出现离场信号，继续离场观察。`;
@@ -1167,6 +1190,17 @@ function getIndexNextFocus(meta, decision, position, hasWarning) {
     return `指数出现新的有效动能信号、且系统确认风险保持稳定后，才考虑提高风险；若跌破${stopText}或出现离场信号，降低风险。`;
 }
 
+// 形态确认不是调仓证据：只认实际压低目标、且仍对应最终仓位的波峰上限。
+function didWavePeakSetPosition(decision) {
+    const wave = decision?.waveContext, peak = decision?.wavePeak;
+    if (!wave?.inScope || !peak?.confirmed || !(decision.position > 0 && decision.position <= decision.prevAdv)) return false;
+    const cap = wave.appliedPeakCap;
+    if (Object.hasOwn(wave, 'appliedPeakCap')) return !!cap && cap.requestedPosition > cap.limit && cap.limit === decision.position;
+    // 旧缓存没有上限字段；仅兼容该分支写入的最终事件，不从基础仓位或波峰标签猜测。
+    const outcome = decision.position < decision.prevAdv ? '已有仓位降至' : '本日不加仓并保持';
+    return !!peak.reason && !!wave.mainEvent?.startsWith(`${peak.reason}，${outcome}${decision.position}%`);
+}
+
 // 仓位变动措辞的唯一出口：结论文案统一用它描述“从多少变到多少”，避免每个事件分支各自拼装。
 function formatPositionChangeClause(previousPosition, position, label = '策略参考仓位') {
     const prev = Number(previousPosition) || 0;
@@ -1186,15 +1220,10 @@ function isWaveBreakoutPullbackEntry(stage, previousPosition, position) {
         && takeoverSignals.includes(stage.triggerSignal);
 }
 
-// 波段治理事件的仓位说明表：每项只描述规则本身，仓位数字交给 formatPositionChangeClause。
-// 顺序等价于原有的 if/else 判定链，命中即返回；后续调整措辞只需改这张表。
-function resolveWavePositionNote(ctx) {
-    const {
-        decision, meta, position, previousPosition, isEntry,
-        waveL10Handoff, waveRejection, isSignalHardInvalidation, signalBreakKeepsStructure,
-        waveExpiryB11TakeoverAdd, waveB6TrendAdd, waveShortRepair, multiTimeframeProbe,
-        wavePositionStage, wavePeak, waveMA20PullbackObservation, waveExpiryHandoff, waveEntryBlocked
-    } = ctx;
+// 只翻译已选中的事件，不再遍历其他信号为仓位说明另选原因。
+function formatStockConclusionPosition(code, ctx) {
+    const { decision, meta, position, previousPosition, waveRejection, waveShortRepair,
+        waveMA20PullbackObservation, waveExpiryHandoff } = ctx;
     const chg = (label = '策略参考仓位') => formatPositionChangeClause(previousPosition, position, label);
     const tierText = (tier, label) => {
         if (position >= tier) return `本次采用${position}%${label}档，最终仓位未被更低上限压低`;
@@ -1202,95 +1231,51 @@ function resolveWavePositionNote(ctx) {
             .find(item => Number.isFinite(item?.limit) && item.limit === position && item.limit < tier);
         return `${label}候选档为${tier}%；${cap?.reason ? getPlainPositionLimitText(cap.reason) : '仍须服从当前实际仓位限制'}，最终采用${position}%`;
     };
-    const rejectionEvent = waveRejection.eventType;
-    const waveStructureExit = previousPosition > 0
-        && position === 0
-        && /收盘跌破冻结硬防守位/.test(String(decision?.waveContext?.mainEvent || ''));
-    const rules = [
-        { code: 'wave-structure-hard-break', when: () => waveStructureExit,
-            text: () => '结构硬止损优先于积分和原持仓档位，策略参考仓位必须归零' },
-        { code: 'l10-trend-handoff', when: () => waveL10Handoff.applied,
-            text: () => `本次按防守规则保留${position}%，暂不恢复高仓位` },
-        { code: 'rejection-entry-blocked', when: () => waveRejection.status === 'entry_blocked',
-            text: () => '首次建仓被防守条件否决，不执行原计划的30%试探仓，当前为0%' },
-        { code: 'rejection-pressure-hold', when: () => waveRejection.status === 'pressure_hold',
-            text: () => `压力防守只允许保留低仓，策略参考仓位封顶${position}%，暂不加仓` },
-        { code: 'rejection-ma20-hold', when: () => waveRejection.status === 'ma20_hold',
-            text: () => `本次按新仓防守上限保留${position}%，暂不加仓` },
-        { code: 'rejection-signal-local-hold', when: () => signalBreakKeepsStructure,
-            text: () => `结构位未破，局部防守只保留不超过原仓位的30%试探仓；当前采用${position}%` },
-        { code: 'rejection-signal-hard-invalidation', when: () => waveRejection.status === 'triggered' && isSignalHardInvalidation,
-            text: () => `硬失效防守优先于原基础档位，当前采用${position}%；旧积分不能立即回补` },
-        { code: 'rejection-fresh-entry-hard-break', when: () => waveRejection.status === 'triggered' && rejectionEvent === 'fresh_entry_hard_break',
-            text: () => `本次新仓硬防守优先于原基础档位，最终采用${position}%` },
-        { code: 'rejection-fresh-entry-downside', when: () => waveRejection.status === 'triggered' && rejectionEvent === 'fresh_entry_downside_failure',
-            text: () => `本次采用新仓防守档${position}%，不按原计划继续扩大仓位` },
-        { code: 'rejection-fresh-entry-failure', when: () => waveRejection.status === 'triggered' && rejectionEvent === 'fresh_entry_failure',
-            text: () => `本次采用新仓防守档${position}%，不按原计划继续扩大仓位` },
-        { code: 'rejection-structure-hard-break', when: () => waveRejection.status === 'triggered' && rejectionEvent === 'structure_hard_break',
-            text: () => '结构硬止损优先于积分和原持仓档位，策略参考仓位必须归零' },
-        { code: 'rejection-triggered', when: () => waveRejection.status === 'triggered',
-            text: () => `本次按利润保护规则降一档，最终采用${position}%防守仓位` },
-        { code: 'rejection-locked', when: () => waveRejection.status === 'locked',
-            text: () => `局部保护尚未解除，当前只获准保留${position}%，旧积分不能直接回补仓位` },
-        { code: 'rejection-delayed-pullback', when: () => waveRejection.status === 'recovery_started' && waveRejection.delayedPullback?.applied && isEntry && position > 0,
-            text: () => `跨日回踩确认只恢复最多30%试探仓，不按清仓前的仓位回填；当前策略参考仓位为${position}%` },
-        { code: 'rejection-recovering', when: () => ['released', 'recovery_started', 'recovery_hold'].includes(waveRejection.status),
-            text: () => waveRejection.reentryRoute === 'new-entry' && position > 0
+    switch (code) {
+        case 'wave-structure-hard-break': return '结构硬止损优先于积分和原持仓档位，策略参考仓位必须归零';
+        case 'l10-trend-handoff': return `本次按防守规则保留${position}%，暂不恢复高仓位`;
+        case 'rejection-entry-blocked': return '首次建仓被防守条件否决，不执行原计划的30%试探仓，当前为0%';
+        case 'rejection-pressure-hold': return `压力防守只允许保留低仓，策略参考仓位封顶${position}%，暂不加仓`;
+        case 'rejection-ma20-hold': return `本次按新仓防守上限保留${position}%，暂不加仓`;
+        case 'rejection-signal-local-hold': return `结构位未破，局部防守只保留不超过原仓位的30%试探仓；当前采用${position}%`;
+        case 'rejection-signal-hard-invalidation': return `硬失效防守优先于原基础档位，当前采用${position}%；旧积分不能立即回补`;
+        case 'rejection-fresh-entry-hard-break': return `本次新仓硬防守优先于原基础档位，最终采用${position}%`;
+        case 'rejection-fresh-entry-downside': return `本次采用新仓防守档${position}%，不按原计划继续扩大仓位`;
+        case 'rejection-fresh-entry-failure': return `本次采用新仓防守档${position}%，不按原计划继续扩大仓位`;
+        case 'rejection-structure-hard-break': return '结构硬止损优先于积分和原持仓档位，策略参考仓位必须归零';
+        case 'rejection-triggered': {
+            if (previousPosition === position) return `本次仍在利润保护上限内，${chg()}`;
+            const previousTier = POSITION_STEPS.indexOf(previousPosition);
+            return previousTier > 0 && POSITION_STEPS[previousTier - 1] === position
+                ? `按利润保护规则降一档，${chg()}` : `利润保护已生效，${chg()}`;
+        }
+        case 'rejection-locked': return `局部保护尚未解除，当前只获准保留${position}%，旧积分不能直接回补仓位`;
+        case 'rejection-delayed-pullback': return `跨日回踩确认只恢复最多30%试探仓，不按清仓前的仓位回填；当前策略参考仓位为${position}%`;
+        case 'rejection-recovering': return waveRejection.reentryRoute === 'new-entry' && previousPosition === 0 && position > 0
                 ? `新交易首次最多30%，按本轮新防守位独立管理风险，当前策略参考仓位为${position}%`
-                : `风险解除后按分步恢复规则执行，当前策略参考仓位为${position}%` },
-        // WAVE_POSITION_RULES_TAIL
-        { code: 'expiry-b11-takeover-add', when: () => waveExpiryB11TakeoverAdd.applied || waveExpiryB11TakeoverAdd.active,
-            text: () => `本次沿用${position}%确认仓档，原30%轻仓是后续防守的下一档位` },
-        { code: 'expiry-b11-takeover-released', when: () => waveExpiryB11TakeoverAdd.status === 'released',
-            text: () => `本次降回${position}%轻仓，保留仍符合观察条件的仓位` },
-        { code: 'b6-trend-add', when: () => waveB6TrendAdd.applied,
-            text: () => tierText(50, '确认仓') },
-        { code: 'multi-timeframe-probe', when: () => multiTimeframeProbe.qualified && isEntry && position <= 30 && !wavePositionStage.shortRepairEligible,
-            text: () => `本次仅开放${position}%底部试探仓，不按确认仓或趋势仓执行` },
-        { code: 'stage-breakout-wait', when: () => wavePositionStage.stage === 'breakout-wait',
-            text: () => '首次建仓资格尚未完整成立，当前为0%，不提前执行试探仓' },
-        { code: 'wave-regime-cap', when: () => Number.isFinite(decision?.waveContext?.appliedRegimeCap?.limit)
-                && position === decision.waveContext.appliedRegimeCap.limit,
-            text: () => `本次实际生效的环境防守上限为${decision.waveContext.appliedRegimeCap.limit}%，最终采用该档，不扩大到更高仓位` },
-        { code: 'peak-confirmed', when: () => wavePeak.confirmed && !waveEntryBlocked,
-            text: () => `本次按既有仓位阶梯降低风险，最终采用${position}%防守档` },
-        // 波峰候选只解释状态和观察原因，不替代实际目标/上限的仓位说明。
-        { code: 'holding-score-baseline', when: () => decision?.waveHoldingBaseline?.applied === true,
-            text: () => `本轮沿用原${position}%持仓档位；当前积分只限制新增风险，不要求已有仓位退出` },
-        { code: 'stage-trend-increase', when: () => wavePositionStage.increaseApplied && position > previousPosition && wavePositionStage.stage === 'trend',
-            text: () => tierText(80, '趋势仓') },
-        { code: 'stage-entry-pullback', when: () => isWaveBreakoutPullbackEntry(wavePositionStage, previousPosition, position),
-            text: () => `本次只建立${position}%试探仓，不按50%确认仓或80%趋势仓执行` },
-        { code: 'stage-entry-probe', when: () => wavePositionStage.increaseApplied && position > previousPosition
-                && wavePositionStage.stage === 'entry' && previousPosition === 0,
-            text: () => tierText(30, '试探仓') },
-        { code: 'stage-confirmation-increase', when: () => wavePositionStage.increaseApplied && position > previousPosition,
-            text: () => tierText(position >= 50 || waveShortRepair.qualified ? 50 : 30, position >= 50 || waveShortRepair.qualified ? '确认仓' : '试探仓') },
-        { code: 'ma20-pullback-standalone-l3', when: () => waveMA20PullbackObservation.applied
-                && waveMA20PullbackObservation.defenseType === 'standalone_l3',
-            text: () => waveMA20PullbackObservation.oneDayL3Closure
-                ? `本次仅获准保留${position}%单日观察仓，不能维持或恢复高档仓位`
-                : `本次仅获准保留${position}%单日观察仓，不能维持或恢复高档仓位` },
-        { code: 'ma20-pullback-limited-hard', when: () => waveMA20PullbackObservation.applied
-                && waveMA20PullbackObservation.defenseType === 'limited_hard_invalidation',
-            text: () => `有限防守观察只保留${position}%原仓位${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不恢复旧积分或增加风险` },
-        { code: 'ma20-pullback-breakout', when: () => waveMA20PullbackObservation.applied
-                && waveMA20PullbackObservation.defenseType === 'breakout_pullback',
-            text: () => `本次仅保留${position}%单日回踩观察仓${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不扩大仓位` },
-        { code: 'ma20-pullback-observation', when: () => waveMA20PullbackObservation.applied,
-            text: () => `本次只保留${position}%单日观察仓，不按加仓档执行` },
-        { code: 'ma20-pullback-expired', when: () => waveMA20PullbackObservation.status === 'expired',
-            text: () => `回踩观察已结束，不再保留原观察仓位；${chg()}` },
-        { code: 'expiry-handoff-trend-washout', when: () => waveExpiryHandoff.applied && waveExpiryHandoff.trendWashout,
-            text: () => `本次获准保留${position}%洗盘观察仓，不恢复到期积分，也不扩大仓位` },
-        { code: 'expiry-handoff', when: () => waveExpiryHandoff.applied,
-            text: () => `本次仅保留${position}%单日防守观察仓，不按新的确认仓执行` },
-        { code: 'expiry-handoff-expired', when: () => waveExpiryHandoff.status === 'expired',
-            text: () => `到期防守观察已结束（已观察${getWaveExpiryObservationFailureContext(waveExpiryHandoff, meta, decision?.exit).observedDays}个交易日）；${chg()}` },
-        { code: 'wave-entry-blocked', when: () => waveEntryBlocked,
-            text: () => '首次建仓资格被否决，即使积分达标也不执行仓位，当前为0%' },
-    ];
-    const hit = rules.find(rule => rule.when());
-    return hit ? { code: hit.code, text: hit.text() } : null;
+                : `风险解除后按分步恢复规则执行，当前策略参考仓位为${position}%`;
+        case 'expiry-b11-takeover-add': return `本次沿用${position}%确认仓档，原30%轻仓是后续防守的下一档位`;
+        case 'expiry-b11-takeover-released': return `本次降回${position}%轻仓，保留仍符合观察条件的仓位`;
+        case 'b6-trend-add': return tierText(50, '确认仓');
+        case 'multi-timeframe-probe': return `本次仅开放${position}%底部试探仓，不按确认仓或趋势仓执行`;
+        case 'stage-breakout-wait': return '首次建仓资格尚未完整成立，当前为0%，不提前执行试探仓';
+        case 'wave-regime-cap': return `本次实际生效的环境防守上限为${decision.waveContext.appliedRegimeCap.limit}%，最终采用该档，不扩大到更高仓位`;
+        case 'peak-reduction': return `波峰防守只下调一档，${chg()}，不是清仓`;
+        case 'peak-blocked-add': return `本次加仓未执行，${chg()}，没有减仓`;
+        case 'holding-score-baseline': return `本轮沿用原${position}%持仓档位；当前积分只限制新增风险，不要求已有仓位退出`;
+        case 'stage-trend-increase': return tierText(80, '趋势仓');
+        case 'stage-entry-pullback': return `本次只建立${position}%试探仓，不按50%确认仓或80%趋势仓执行`;
+        case 'stage-entry-probe': return tierText(30, '试探仓');
+        case 'stage-confirmation-increase': return tierText(position >= 50 || waveShortRepair.qualified ? 50 : 30, position >= 50 || waveShortRepair.qualified ? '确认仓' : '试探仓');
+        case 'ma20-pullback-standalone-l3': return `本次仅获准保留${position}%单日观察仓，不能维持或恢复高档仓位`;
+        case 'ma20-pullback-limited-hard': return `有限防守观察只保留${position}%原仓位${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不恢复旧积分或增加风险`;
+        case 'ma20-pullback-breakout': return `本次仅保留${position}%单日回踩观察仓${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不扩大仓位`;
+        case 'ma20-pullback-observation': return `本次只保留${position}%单日观察仓，不按加仓档执行`;
+        case 'ma20-pullback-expired': return `回踩观察已结束，不再保留原观察仓位；${chg()}`;
+        case 'expiry-handoff-trend-washout': return `本次获准保留${position}%洗盘观察仓，不恢复到期积分，也不扩大仓位`;
+        case 'expiry-handoff': return `本次仅保留${position}%单日防守观察仓，不按新的确认仓执行`;
+        case 'expiry-handoff-expired': return `到期防守观察已结束（已观察${getWaveExpiryObservationFailureContext(waveExpiryHandoff, meta, decision?.exit).observedDays}个交易日）；${chg()}`;
+        case 'wave-entry-blocked': return '本次没有获准建立第一笔仓位，策略继续空仓，参考仓位为0%';
+        default: return ''; // 普通动作及背景提示沿用实际仓位路径。
+    }
 }
