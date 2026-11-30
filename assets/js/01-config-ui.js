@@ -197,6 +197,7 @@ function stopMarketRefreshLeadership() {
     marketRefreshLeadershipRuntime.heartbeatActive = false;
 }
 
+const DEFAULT_CHART_MAS = [5, 20, 60];
 const MA_OPTIONS = [5, 10, 20, 30, 60, 120, 250];
 const MA_COLORS = { 5: '#ffffff', 10: '#f5a623', 20: '#c084fc', 30: '#60a5fa', 60: '#f472b6', 120: '#4ade80', 250: '#94a3b8' };
 
@@ -230,7 +231,7 @@ let state = {
         rightPanel: null
     },
     period: 'daily',
-    activeMAs: [5, 20, 60],
+    activeMAs: [...DEFAULT_CHART_MAS],
     indicators: { ma: {}, macd: null, rsi: null, kdj: null },
     indicatorKey: '',
     pendingIndicatorMutation: null,

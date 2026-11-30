@@ -31,8 +31,36 @@ function clearSecondaryChartInstances() {
     });
 }
 
+// 图旁、报价卡及局部刷新只比较同一序列的相邻 K 线，不用开盘价代替前收。
+function formatChartPriceChange(item, previous, precision) {
+    const base = previous?.close;
+    if (!Number.isFinite(item.close) || !Number.isFinite(base) || base <= 0) {
+        return { percent: '--', detail: '--', tone: 'text-dim' };
+    }
+    const change = item.close - base;
+    const sign = change >= 0 ? '+' : '';
+    const percent = `${sign}${(change / base * 100).toFixed(2)}%`;
+    return { percent, detail: `${sign}${change.toFixed(precision)} (${percent})`, tone: change >= 0 ? 'up' : 'down' };
+}
+
+function updateCompactChartReadout(data, idx) {
+    const row = document.getElementById('compactChartReadout');
+    if (!row) return;
+    const item = data?.[idx];
+    row.hidden = !item;
+    if (!item) return;
+    const precision = getSecurityPricePrecision(getActiveSecurityTarget() || state.id);
+    const price = Number.isFinite(item.close) ? item.close.toFixed(precision) : '--';
+    const { percent } = formatChartPriceChange(item, data[idx - 1], precision);
+    const text = `${item.date} · ${item._isLive ? '参考价' : '收盘'} ${price} · ${percent}`;
+    const quote = document.getElementById('compactChartQuote');
+    if (quote && quote.textContent !== text) quote.textContent = text;
+    const latest = document.getElementById('compactChartLatest');
+    if (latest) latest.hidden = !isHistoricalVisualState(data, idx);
+}
+
 function clearCharts(reason = 'empty'){
-    if (shouldRenderCompactMainChartOnly()) updateCompactChartMeta();
+    if (shouldRenderCompactMainChartOnly()) { updateCompactChartMeta(); updateCompactChartReadout(null); }
     const positionLegend = document.getElementById('chartPositionLegend');
     if (positionLegend) positionLegend.hidden = true;
     cancelChartInteraction('clear-charts');
@@ -82,6 +110,7 @@ function updateFreezeBadge() {
     if (!badge) return;
     var rd = getActiveData();
     var safeIdx = rd ? getSafeIndex(rd) : -1;
+    if (shouldRenderCompactMainChartOnly()) updateCompactChartReadout(state.charts.main ? rd : null, safeIdx);
     if (isHistoricalVisualState(rd, safeIdx)) {
         var date = rd && safeIdx >= 0 && safeIdx < rd.length ? rd[safeIdx].date : '';
         var dateEl = badge.querySelector('.freeze-badge-date');
@@ -1009,7 +1038,8 @@ function renderChartViewport(perfTrace, options = {}) {
         }
     };
 
-    const ds = state.activeMAs.map(n => ({ 
+    const activeMAs = shouldRenderCompactMainChartOnly() ? DEFAULT_CHART_MAS : state.activeMAs;
+    const ds = activeMAs.map(n => ({
         label: `MA${n}`, data: state.indicators.ma?.[n]?.slice(visibleRange.start, visibleRange.end + 1) || [], 
         borderColor: MA_COLORS[n], borderWidth: 1.2, pointRadius: 0, order: 1, 
         isCandle: false, candleData: null, sourceData: null, tension: 0.1
@@ -1027,7 +1057,7 @@ function renderChartViewport(perfTrace, options = {}) {
     mainOpts.plugins = { legend: { display: false }, tooltip: { enabled: false } };
     mainOpts.scales = { x: { display: false, type: 'category', offset: false, bounds: 'ticks', grid: { offset: false } }, y: getYScale() };
     const visiblePriceValues = slice.flatMap(d => [d.low, d.high]).filter(Number.isFinite);
-    state.activeMAs.forEach(n => {
+    activeMAs.forEach(n => {
         const values = state.indicators.ma?.[n]?.slice(visibleRange.start, visibleRange.end + 1) || [];
         visiblePriceValues.push(...values.filter(Number.isFinite));
     });
@@ -1319,6 +1349,7 @@ function safeUpdateSidebar(options = {}) {
             isCompactMobileLayout() ? `mobile:${!!compactDisclosureState.quote}` : 'desktop',
             isHistoricalVisualState(rd, safeIdx),
             item.close,
+            rd[safeIdx - 1]?.close,
             item.vol,
             displayMode,
             !!item._isLive,
@@ -1369,11 +1400,9 @@ function updateSidebarPriceOnly() {
     if (safeIdx < 0 || !rd[safeIdx]) return;
     const item = rd[safeIdx];
     const prev = safeIdx > 0 ? rd[safeIdx - 1] : null;
-    const ch = item.close - (prev ? prev.close : item.open);
-    const pct = (ch / (prev ? prev.close : item.open) * 100).toFixed(2);
-    const cls = ch >= 0 ? 'up' : 'down';
     const activeSecurity = typeof getActiveSecurityTarget === 'function' ? getActiveSecurityTarget() : null;
     const pricePrecision = typeof getSecurityPricePrecision === 'function' ? getSecurityPricePrecision(activeSecurity || state.id) : 2;
+    const change = formatChartPriceChange(item, prev, pricePrecision);
     const fmt = v => !v ? '--' : (v >= 1e8 ? (v/1e8).toFixed(2)+'亿' : v >= 1e4 ? (v/1e4).toFixed(2)+'万' : v.toFixed(0));
 
     const cPrice = document.getElementById('cardPrice');
@@ -1384,27 +1413,17 @@ function updateSidebarPriceOnly() {
         if (!el) return;
         var oldText = el.textContent;
         var newText = String(newVal);
-        if (oldText === newText) return; // 值没变，不操作
+        if (newCls && !el.className.split(' ').includes(newCls)) {
+            el.className = (el.className.split(' ').filter(c => !['up', 'down', 'text-dim'].includes(c)).join(' ') + ' ' + newCls).trim();
+        }
+        if (oldText === newText) return;
         el.textContent = newText;
-        if (newCls) el.className = (el.className.split(' ').filter(c => c !== 'up' && c !== 'down').join(' ') + ' ' + newCls).trim();
         el.classList.add('price-pulse');
         setTimeout(function() { el.classList.remove('price-pulse'); }, 400);
     }
 
-    // 价格
-    diffUpdate(cPrice.querySelector('.price-main'), item.close.toFixed(pricePrecision), cls);
-
-    // 涨跌幅
-    var subText = (ch >= 0 ? '+' : '') + ch.toFixed(pricePrecision) + ' (' + (ch >= 0 ? '+' : '') + pct + '%)';
-    var subEl = cPrice.querySelector('.price-sub');
-    if (subEl) {
-        if (subEl.textContent !== subText) {
-            subEl.textContent = subText;
-            subEl.className = 'price-sub mono ' + cls;
-            subEl.classList.add('price-pulse');
-            setTimeout(function() { subEl.classList.remove('price-pulse'); }, 400);
-        }
-    }
+    diffUpdate(cPrice.querySelector('.price-main'), item.close.toFixed(pricePrecision), change.tone);
+    diffUpdate(cPrice.querySelector('.price-sub'), change.detail, change.tone);
 
     // 今开 / 最高 / 最低 / 成交量
     var vals = cPrice.querySelectorAll('.data-box-row .val');
@@ -1825,11 +1844,9 @@ function updateDataStatusRefreshBadge(item = null, id = state.id, full = null) {
 function generateSidebarBundle(item, prev, safeIdx, rd) {
     if (!item) return { priceHtml: '', analysisHtml: '', isHide: true };
     
-    const ch = item.close - (prev ? prev.close : item.open);
-    const pct = (ch / (prev ? prev.close : item.open) * 100).toFixed(2);
-    const cls = ch >= 0 ? 'up' : 'down';
     const activeSecurity = typeof getActiveSecurityTarget === 'function' ? getActiveSecurityTarget() : null;
     const pricePrecision = typeof getSecurityPricePrecision === 'function' ? getSecurityPricePrecision(activeSecurity || state.id) : 2;
+    const change = formatChartPriceChange(item, prev, pricePrecision);
     const formatPrice = (value) => Number.isFinite(Number(value)) ? Number(value).toFixed(pricePrecision) : '--';
     const formatUnit = (v) => !v ? '--' : (v >= 1e8 ? `${(v/1e8).toFixed(2)}亿` : v >= 1e4 ? `${(v/1e4).toFixed(2)}万` : v.toFixed(0));
     
@@ -1861,8 +1878,8 @@ function generateSidebarBundle(item, prev, safeIdx, rd) {
                 </div>
             </div>
             <div class="price-hero-compact">
-                <div class="price-main mono ${cls}">${formatPrice(item.close)}</div>
-                <div class="price-sub mono ${cls}">${ch >= 0 ? '+' : ''}${ch.toFixed(pricePrecision)} (${ch >= 0 ? '+' : ''}${pct}%)</div>
+                <div class="price-main mono ${change.tone}">${formatPrice(item.close)}</div>
+                <div class="price-sub mono ${change.tone}">${change.detail}</div>
             </div>
             ${renderCompactDisclosure('quote', '行情明细', `<div class="data-grid-2x2">
                 <div class="data-box-row"><span class="lbl">今开</span><span class="val mono">${formatPrice(item.open)}</span></div>

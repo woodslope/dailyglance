@@ -402,7 +402,7 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
 .stock-empty { padding: var(--space-6) var(--space-4); text-align: center; color: var(--text-dim); font-size: var(--text-base); line-height: 1.6; background: var(--inner-bg); border-radius: var(--radius-sm); border: 1px dashed var(--border-color); margin-top: var(--space-2); }
 
 .chart-toolbar { --toolbar-control-height: 34px; display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: var(--space-3); flex-shrink: 0; gap: var(--space-3); flex-wrap: wrap; }
-.mobile-chart-meta { display: none; }
+.mobile-chart-meta, .compact-chart-readout { display: none; }
 .compact-watchlist-toolbar, .compact-watchlist-note, .compact-conclusion-context { display: none; }
 .compact-disclosure > summary { display: none; }
 .compact-disclosure-body { min-width: 0; }
@@ -1035,6 +1035,11 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
         font-weight: 800;
     }
     .dailyglance-app .mobile-chart-meta small { color: var(--text-dim); font-size: var(--text-sm); font-weight: 400; }
+    .dailyglance-app .compact-chart-readout:not([hidden]) {
+        order: 4; width: calc(100% - var(--space-3) * 2); min-height: 44px; margin: 0 var(--space-3);
+        display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+        font-size: var(--text-md); line-height: 1.5; color: var(--text-main);
+    }
     .dailyglance-app .toolbar-left { flex: 1 1 auto; }
     .dailyglance-app .toolbar-right { margin-left: auto; }
     .dailyglance-app #updateDataBtn { width: 36px; height: 36px; }

@@ -248,6 +248,18 @@ async function jsonpSearch(query) {
 
 let suggestTimer = null, suggestActiveIdx = -1, suggestSeq = 0;
 
+function bindStockSearchInput(input) {
+    if (!input) return;
+    let composing = false;
+    input.addEventListener('compositionstart', () => { composing = true; closeSuggestions(); });
+    input.addEventListener('compositionend', () => { composing = false; onSearchInput(); });
+    input.addEventListener('input', e => { if (!composing && !e.isComposing) onSearchInput(); });
+    input.addEventListener('keydown', e => {
+        // 部分手机在选字回车时先结束组合，再发送 keyCode 229。
+        if (!composing && !e.isComposing && e.keyCode !== 229) onSearchKeydown(e);
+    });
+}
+
 function onSearchInput() {
     closeSuggestions();
     suggestTimer = setTimeout(fetchSuggestions, 200);
@@ -1894,9 +1906,7 @@ function renderWatchlist() {
         updateCompactWatchlistPicker(container);
         container.querySelector('.compact-watchlist-picker')?.addEventListener('click', () => toggleCompactWatchlist());
         container.querySelector('.compact-watchlist-add')?.addEventListener('click', focusWatchlistSearch);
-        const input = container.querySelector('#stockSearchInput');
-        input?.addEventListener('input', onSearchInput);
-        input?.addEventListener('keydown', onSearchKeydown);
+        bindStockSearchInput(container.querySelector('#stockSearchInput'));
     };
     
     if(!state.watchlist.length) { 
@@ -2066,34 +2076,31 @@ function suppressStaleHoverSelection() {
     if (typeof chartHoverSuppressUntil !== 'undefined') chartHoverSuppressUntil = Date.now() + 350;
 }
 
-function prevDay() {
-    if(state.lockIdx > 0) {
-        applyHistoryNavigationState({ lockIdx: state.lockIdx - 1, isFrozen: true });
-        anchorViewportAt(state.lockIdx);
-        clearStaleTooltips();
-        redrawCurrentViewport();
-        safeUpdateSidebar();
-        updateFreezeBadge();
+function stepChartDay(delta) {
+    const data = getActiveData();
+    const idx = state.lockIdx + delta;
+    if (!data?.length || idx < 0 || idx >= data.length) return;
+    const mobileRange = isCompactMobileLayout() ? getVisibleRange(data) : null;
+    applyHistoryNavigationState({ lockIdx: idx, isFrozen: idx < data.length - 1 });
+    if (!state.isFrozen) {
+        suppressStaleHoverSelection();
+        resetViewportToLatest(data);
+    } else if (mobileRange) {
+        // 窗内只移动选中线，跨边界才让图表跟进一根。
+        const end = idx < mobileRange.start ? idx + mobileRange.length - 1 : Math.max(mobileRange.end, idx);
+        state.viewport = { mode: 'pan', endIdx: end, anchorIdx: idx };
+    } else {
+        anchorViewportAt(idx);
     }
+    clearStaleTooltips();
+    redrawCurrentViewport();
+    safeUpdateSidebar();
+    if (typeof updateNavCapsuleVisuals === 'function') updateNavCapsuleVisuals(idx, data.length);
+    updateFreezeBadge();
 }
 
-function nextDay() {
-    const rd = getActiveData();
-    if(rd && state.lockIdx < rd.length - 1) {
-        const nextIdx = state.lockIdx + 1;
-        applyHistoryNavigationState({ lockIdx: nextIdx, isFrozen: nextIdx < rd.length - 1 });
-        if (state.isFrozen) anchorViewportAt(nextIdx);
-        else {
-            suppressStaleHoverSelection();
-            resetViewportToLatest(rd);
-        }
-        clearStaleTooltips();
-        redrawCurrentViewport();
-        safeUpdateSidebar();
-        if (typeof updateNavCapsuleVisuals === 'function') updateNavCapsuleVisuals(nextIdx, rd.length);
-        updateFreezeBadge();
-    }
-}
+function prevDay() { stepChartDay(-1); }
+function nextDay() { stepChartDay(1); }
 
 function resetLatest() {
     const rd = getActiveData();
@@ -2784,8 +2791,7 @@ async function handleExternalRefresh() {
 function applyCompactMobileDefaults() {
     if (!isCompactMobileLayout()) return false;
     if (state.period !== 'daily') applyPeriodState('daily');
-    state.range = 90;
-    state.activeMAs = [5, 20, 60];
+    state.compactChartRange ??= 90;
     return true;
 }
 
