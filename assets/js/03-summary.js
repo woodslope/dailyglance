@@ -247,7 +247,9 @@ function getStockDecisionSummary(meta, decision) {
     } else if (!hasCriticalExit && waveEntryBlocked && previousPosition === 0) {
         event = 'wave-entry-blocked';
         stateLabel = '建仓条件未满足';
-        reason = `买入积分${Number(meta?.windowScore) >= threshold ? '已达到' : '为'} ${scoreText}，但${waveEntryBlocked}，当前保持0%，等待首次建仓条件全部满足`;
+        reason = decision.waveContext?.entryBlockers
+            ? `${waveEntryBlocked}，当前继续空仓`
+            : `买入积分${Number(meta?.windowScore) >= threshold ? '已达到' : '为'} ${scoreText}，但${waveEntryBlocked}，当前保持0%，等待首次建仓条件全部满足`;
     } else if (!hasCriticalExit && isReduce && regimeCapActive) {
         event = 'wave-regime-cap';
         stateLabel = '环境防守';

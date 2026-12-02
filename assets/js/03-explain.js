@@ -10,9 +10,9 @@ function getB11LocalDefenseDisplayContext(decision) {
 
 // 只翻译本次实际距离检查，不再把局部失效位误称为冻结结构硬防守位。
 function getWaveEntryDefenseRejectionText(defense) {
-    const level = Number(defense?.entryDefense);
-    const distance = Number(defense?.distanceRatio);
-    const maximum = Number(defense?.maximumDistanceRatio);
+    const level = Number(defense?.entryDefense ?? NaN);
+    const distance = Number(defense?.distanceRatio ?? NaN);
+    const maximum = Number(defense?.maximumDistanceRatio ?? NaN);
     if (![level, distance, maximum].every(Number.isFinite) || level <= 0) {
         return '本次建仓防守价或距离数据不足，暂不建仓';
     }
@@ -479,6 +479,17 @@ function getWaveStructureExitFact(decision) {
 function getWaveEntryBlockText(decision) {
     const wave = decision?.waveContext;
     if (!wave?.inScope || decision.prevAdv !== 0 || decision.position !== 0) return '';
+    const checks = wave.entryBlockers;
+    if (checks) {
+        const reasons = [];
+        if (checks.qualification === 'uptrend-confirmation') {
+            reasons.push(`回踩符合上涨入场条件，但个股上涨趋势只确认了 ${checks.confirmation.days}/${checks.confirmation.required} 个交易日`);
+        } else if (checks.qualification === 'entry-evidence') {
+            reasons.push(`入场证据不足：未满足${wave.regimeLabel || '当前'}环境的首次建仓条件`);
+        }
+        if (checks.defense) reasons.push(getWaveEntryDefenseRejectionText(checks.defense));
+        if (reasons.length) return reasons.join('；');
+    }
     const reasons = { 'unknown-regime':'环境数据未知', 'entry-qualification':'未满足首次建仓资格', 'defense-distance':'首次建仓防守距离未通过检查' };
     if (Object.hasOwn(wave, 'blockReason')) return Object.hasOwn(reasons, wave.blockReason) ? wave.mainEvent || reasons[wave.blockReason] : '';
     return /^(?:首次建仓资格不足|(?:上涨|横盘|下跌|过渡)环境未满足首次建仓资格|环境数据未知，暂不建立新仓)$/.test(wave.mainEvent || '') ? wave.mainEvent : '';
@@ -486,6 +497,15 @@ function getWaveEntryBlockText(decision) {
 
 // 空仓等待的是本次未通过的建仓检查，不是持仓后的加仓目标。
 function getWaveEntryRetryCondition(wave) {
+    const checks = wave.entryBlockers;
+    if (checks?.qualification) {
+        const entry = checks.qualification === 'uptrend-confirmation'
+            ? '等个股上涨趋势确认，届时仍须有新的有效回踩'
+            : wave.regime === 'up'
+                ? '等新的有效回踩，并通过上涨环境的首次建仓检查'
+                : '等出现符合当前环境的有效入场信号，并通过首次建仓检查';
+        return checks.defense ? `${entry}，且参考建仓价与防守位的距离通过检查` : entry;
+    }
     if (wave.blockReason === 'defense-distance') return '等有效买点满足建仓条件，且参考建仓价不低于防守位、两者距离不超过本次上限';
     if (wave.blockReason === 'unknown-regime') return '等环境数据齐备，并重新通过首次建仓检查';
     if (wave.regime === 'down') return '等出现符合当前环境的首次建仓信号';

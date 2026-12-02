@@ -1716,6 +1716,7 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
         || (getExitStateCode(candidate?.exit) === EXIT_STATE.STRONG && !standaloneRangeL10);
     let governanceReason = '';
     let governanceBlockReason = '';
+    let entryBlockers = null;
     let upperRejectionApplied = false;
     let appliedPeakCap = null;
 
@@ -1816,6 +1817,22 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
             freshEventRecovery: eventRecovery
         });
         if (!regimeQualified || !defense.acceptable || waveContext.regime === 'unknown') {
+            // 只记录本次普通建仓的实际检查结果，不给展示层另建一套准入规则。
+            if (waveContext.regime !== 'unknown' && !recognizedEventType && (!eventStatus || eventStatus === 'none')
+                && !candidate.waveRejectionProtection?.reentryRoute) {
+                const waitingForUptrend = !regimeQualified && position === 30 && qualification.upQualified
+                    && waveContext.regime === 'transition' && waveContext.rawRegime === 'up'
+                    && waveContext.consecutiveDays > 0 && waveContext.consecutiveDays < waveContext.requiredDays
+                    && getExitStateCode(candidate.exit) === EXIT_STATE.NONE
+                    && !meta?.inCooldown && !meta?.exitSignals?.length && !meta?.warningSignals?.length
+                    && (waveRiskCap?.limit ?? 30) >= 30;
+                const { entryDefense, entryDefenseSource, distanceRatio, maximumDistanceRatio } = defense;
+                entryBlockers = {
+                    qualification: regimeQualified ? null : (waitingForUptrend ? 'uptrend-confirmation' : 'entry-evidence'),
+                    ...(waitingForUptrend && { confirmation: { days: waveContext.consecutiveDays, required: waveContext.requiredDays } }),
+                    ...(!defense.acceptable && { defense: { entryDefense, entryDefenseSource, distanceRatio, maximumDistanceRatio } })
+                };
+            }
             position = 0;
             governanceBlockReason = waveContext.regime === 'unknown' ? 'unknown-regime'
                 : !regimeQualified ? 'entry-qualification' : 'defense-distance';
@@ -1992,6 +2009,7 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
             frozenLocalDefense: lifecycle?.localDefense ?? null, frozenHardDefense: lifecycle?.hardDefense ?? null,
             entryDefense: lifecycle?.entryDefense ?? null, entryDefenseSource: lifecycle?.entryDefenseSource || '',
             ...(candidate?.wavePeak?.confirmed && { appliedPeakCap }),
+            ...(entryBlockers && { entryBlockers }),
             supportSource: lifecycle?.supportSource || '', appliedRegimeCap, mainEvent: governanceReason, blockReason: governanceBlockReason, nextCondition
         }
     }, strategy);

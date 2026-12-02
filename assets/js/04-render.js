@@ -168,7 +168,7 @@ function renderCompactConclusionContext(idx, full) {
 function renderWaveEnvironmentLabel(decision) {
     if (state.strategy !== '波段抄底型' || state.mode !== 'stock' || state.period !== 'daily'
         || !decision?.waveContext?.inScope) return '';
-    return `<div class="conclusion-environment text-dim">当前环境：<span class="text-main">${escapeHTML(decision.waveContext.regimeLabel || '未知')}</span></div>`;
+    return `<div class="conclusion-environment text-dim">个股趋势：<span class="text-main">${escapeHTML(decision.waveContext.regimeLabel || '未知')}</span></div>`;
 }
 
 function getConclusionTitleHTML(isIndexMode) {
