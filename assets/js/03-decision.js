@@ -1054,7 +1054,11 @@ function evaluateBasePositionRequest(idx, full, prevPos, context) {
     const targetStrength = getTargetStrengthTier(meta, idx, full, indicators, risk, exit);
     const marketGate = applyMarketRiskGate(market, prevPos, position, targetStrength);
     position = marketGate.position;
-    let waveRejectionProtection = isCriticalExit
+    // 空仓时新的强离场只增加当日否决，不作新一轮清仓，也不结束原来的恢复检查。
+    const previousProtection = isCriticalExit && prevPos === 0 && waveContext?.inScope
+        ? full[idx - 1]?._decision?.waveRejectionProtection : null;
+    const keepFlatExitProtection = hasUnresolvedWaveFlatExitProtection(previousProtection);
+    let waveRejectionProtection = isCriticalExit && !keepFlatExitProtection
         ? { active: false, status: 'superseded', targetPosition: position }
         : getWaveRejectionProtectionContext(idx, full, meta, prevPos, position, policy, {
             risk,
@@ -1090,7 +1094,16 @@ function evaluateBasePositionRequest(idx, full, prevPos, context) {
             || hasSignalStateFlag(rawMeta, 'avoid-or-break');
         waveRejectionProtection = { active: false, status: 'superseded', targetPosition: position };
     }
-    const waveDriver = waveRejectionProtection.status === 'pending_hard_break'
+    const waveDriver = waveRejectionProtection.entryDayVeto
+        ? '建仓日触及下降均线压力并长上影受阻，取消本次试探建仓，原清仓保护仍有效'
+        : waveRejectionProtection.ma5ProfitExit ? ({
+        triggered: '浮盈持仓先走弱，收盘再破5日线及短期支撑，止盈离场',
+        locked: '5日线止盈后的恢复条件尚未满足，不用旧积分立即买回',
+        released: '5日线止盈后的局部保护已解除',
+        recovery_pending: '5日线止盈后仍需确认建仓条件',
+        recovery_started: '5日线止盈后分步恢复',
+        recovery_hold: '5日线止盈后保持低仓观察'
+    })[waveRejectionProtection.status] : waveRejectionProtection.status === 'pending_hard_break'
         ? '首次建仓后跌破买入日最低价，先降到观察仓位，等待次日确认是否收复'
         : (waveRejectionProtection.status === 'hard_break_recovered'
         ? '首破后次日收盘收复买入日最低价，解除首破锁定'
@@ -1800,7 +1813,8 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
         };
     } else if (hardInvalidation) {
         position = 0;
-        governanceReason = '数据/硬风险或结构硬失效优先，仓位归零';
+        governanceReason = waveRejectionProtection.ma5ProfitExit && eventStatus === 'triggered'
+            ? '5日线止盈保护生效，仓位归零' : '数据/硬风险或结构硬失效优先，仓位归零';
     } else if (failedObservation) {
         position = 0;
         governanceReason = observationFailureReason;
@@ -2159,7 +2173,8 @@ function isCurrentDecisionGovernanceVersion(decision, options = {}) {
 
 function hasOutdatedWaveDecisionRules(rows) {
     return rows.some(row => row?._decision?.waveContext?.inScope
-        && row._decision.waveDecisionStateVersion !== WAVE_DECISION_STATE_VERSION);
+        && (row._decision.waveDecisionStateVersion !== WAVE_DECISION_STATE_VERSION
+            || row._decision.waveRecoveryVersion !== WAVE_RECOVERY_STATE_VERSION));
 }
 
 function isCurrentDerivedDecisionCache(cached, options = {}) {
@@ -2275,6 +2290,7 @@ function isReusableDecisionCacheRecord(record) {
     if (!record.rows.every(row=>!row || (row._strategy===record.strategy && row._signalVersion===SIGNAL_VERSION))) return false;
     if (record.strategy === '波段抄底型' && record.rows[record.rows.length - 1]?._decision?.waveContext?.inScope
         && (!isCurrentDecisionGovernanceVersion(record.rows[record.rows.length - 1]._decision, { waveStockDaily: true })
+            || hasOutdatedWaveDecisionRules(record.rows)
             || !record.rows.every(row => isValidWavePendingBreakRecord(row?._decision?.waveRejectionProtection)))) return false;
     return true;
 }

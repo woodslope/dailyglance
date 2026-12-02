@@ -1,9 +1,9 @@
 /* DailyGlance [0] - production strategy configuration. Keep classic script order. */
 // Strategy parameters live here so ordinary UI changes do not imply a strategy-file change.
 
-const APP_BUILD = '2026-12-02-01';
-const SIGNAL_VERSION = 'v4.2.46';
-const WAVE_GOVERNANCE_VERSION = 'wave-regime-v14';
+const APP_BUILD = '2026-12-02-02';
+const SIGNAL_VERSION = 'v4.2.47';
+const WAVE_GOVERNANCE_VERSION = 'wave-regime-v15';
 window.__DG_BUILD__ = APP_BUILD;
 
 const STRATEGIES = {
@@ -118,6 +118,15 @@ STRATEGIES['波段抄底型'].waveRejectionProtection.strongFreshRecovery.eventT
     'structure_hard_break'
 ];
 STRATEGIES['波段抄底型'].waveRejectionProtection.strongFreshRecovery.minimumEventAgeTradingDays = 5;
+
+// 盈利波段先走弱、后收破MA5与短期支撑，沿用成熟止盈后的恢复规则。
+STRATEGIES['波段抄底型'].waveRejectionProtection.ma5ProfitExit = {
+    priorBarsAboveMA5: 3,
+    supportLookback: 2,
+    sourcePositions: [30, 50],
+    minimumPriorCloseProfit: 0.08,
+    maximumCloseLocation: 0.25
+};
 
 // 上涨趋势止盈后：允许此前两根K线回踩、当日企稳确认，只恢复30%，不改变原始B6/B11。
 STRATEGIES['波段抄底型'].waveRejectionProtection.delayedPullbackRecovery = {

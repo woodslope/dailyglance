@@ -1,6 +1,13 @@
 // [3E] 波段建仓否决与风险事件保护 (Wave Entry Veto & Rejection Protection)
 // 恢复状态的兼容戳只失效旧派生决策，不同步应用/信号发布版本。
-const WAVE_RECOVERY_STATE_VERSION = 'wave-recovery-v2';
+const WAVE_RECOVERY_STATE_VERSION = 'wave-recovery-v4';
+
+function hasUnresolvedWaveFlatExitProtection(protection) {
+    return protection?.targetPosition === 0
+        && protection.eventType !== 'entry_day_pressure_rejection'
+        && ['triggered','locked','recovery_pending'].includes(protection.status)
+        && (protection.active || protection.recoveryPending);
+}
 
 function getWaveRecoveryRiskContext(idx, full, meta, recoveryPosition, strategy = STRATEGY, decisionContext = {}) {
     const rawSignals = full?.[idx]?._signals || [];
@@ -134,7 +141,7 @@ function getWaveRejectionProtectionContext(idx, full, meta, prevPos, targetPosit
     const original = getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetPosition, strategy, decisionContext);
     const config = strategy.waveRejectionProtection;
     const rule = config?.delayedPullbackRecovery;
-    if (!rule || original.targetPosition > 0 || prevPos !== 0
+    if (!rule || original.entryDayVeto || decisionContext.isCriticalExit || original.targetPosition > 0 || prevPos !== 0
         || state.strategy !== '波段抄底型' || state.mode !== 'stock' || state.period !== 'daily'
         || decisionContext.waveContext?.regime !== 'up' || !Array.isArray(state.indicators?.ma?.[20])) return original;
     const previous = full[idx - 1]?._decision?.waveRejectionProtection;
@@ -186,11 +193,17 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
     const previousRecord = full?.[idx - 1]?._decision?.waveRejectionProtection;
     const previous = isStock && previousRecord ? { ...previousRecord,
         finalRejectionDay: null, finalRejectionReason: '', finalRejectionReasonCode: '' } : previousRecord;
-    const entryDayPressureVeto = getWaveEntryDayPressureVetoContext(idx, full, meta, prevPos, targetPosition, strategy);
-    if (entryDayPressureVeto.status === 'entry_blocked') return entryDayPressureVeto;
-    const currentEvent = isStock
+    if (isStock && previous?.entryDayVeto) delete previous.entryDayVeto;
+    const pressure = getWaveEntryDayPressureVetoContext(idx, full, meta, prevPos, targetPosition, strategy);
+    const entryDayVeto = pressure.status === 'entry_blocked' ? pressure : null;
+    // 空仓的当日否决不另起一次清仓事件；继续按原事件计时和检查恢复。
+    if (entryDayVeto && !(isStock && prevPos === 0 && hasUnresolvedWaveFlatExitProtection(previous))) return entryDayVeto;
+    let currentEvent = isStock
         ? getWaveCurrentRejectionEventContext(idx, full, meta, prevPos, targetPosition, strategy, decisionContext)
         : empty;
+    if (isStock && currentEvent.status === 'none' && decisionContext.waveContext?.inScope) {
+        currentEvent = getWaveMA5ProfitExitContext(idx, full, prevPos, targetPosition, config.ma5ProfitExit) ?? currentEvent;
+    }
     const continuingPendingBreak = previous?.status === 'pending_hard_break'
         && currentEvent.status === 'pending_hard_break' && previous.entryDay === currentEvent.entryDay;
     if (!continuingPendingBreak && ['triggered', 'pending_hard_break'].includes(currentEvent.status)) return currentEvent;
@@ -263,7 +276,7 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
         const marketRecoveryCap = getMarketIncreaseCap(decisionContext.market, decisionContext.targetStrength?.tier);
         const marketAllowsRecovery = marketRecoveryCap == null || marketRecoveryCap >= recoveryCap;
         const recoveryRisk = getWaveRecoveryRiskContext(idx, full, meta, recoveryCap, strategy, decisionContext);
-        const blockedByDecision = isStock ? recoveryRisk.blockedByDecision
+        const blockedByDecision = isStock ? !!entryDayVeto || recoveryRisk.blockedByDecision
             : !!meta?.inCooldown || (meta?.exitSignals || []).length > 0 || (meta?.warningSignals || []).length > 0
                 || ((decisionContext.exit?.stateCode != null || !!decisionContext.exit?.level) && getExitStateCode(decisionContext.exit) !== EXIT_STATE.NONE);
         const ma20RejectionRecoveryBlocked = previous.eventType === 'fresh_entry_failure'
@@ -361,7 +374,7 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
             ? (recoveredRiskHigh && hasFreshPostEventSignal) || stableRecovery || strongFreshRecovery || pullbackRecovery
             : recoveredRiskHigh || hasFreshPostEventSignal || stableRecovery;
         const reentryRoute = strongFreshRecovery && !pullbackRecovery && prevPos <= 0 ? 'new-entry' : 'original-recovery';
-        const canRelease = age >= minimumLockTradingDays
+        const canRelease = !entryDayVeto && age >= minimumLockTradingDays
             && !blockedByRiskSignal
             && (!isStock || !recoveryRisk.blocked)
             && confirmedPostEventRecovery;
@@ -370,6 +383,7 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
                 ...previous,
                 active: !waitingForEntry,
                 status: waitingForEntry ? 'recovery_pending' : 'locked',
+                ...(entryDayVeto ? { entryDayVeto } : {}),
                 ...(isStock ? { newEntry, reentryRoute: null, recoveryPending: waitingForEntry, recoveryQualificationPassed: false, allowRecoveryIncrease: false } : {}),
                 lockAge: age,
                 lockRemaining: Math.max(0, minimumLockTradingDays - age),
@@ -520,6 +534,41 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
     }
 
     return isStock ? currentEvent : getWaveCurrentRejectionEventContext(idx, full, meta, prevPos, targetPosition, strategy, decisionContext);
+}
+
+function getWaveMA5ProfitExitContext(idx, full, prevPos, targetPosition, rule) {
+    if (!rule || !rule.sourcePositions.includes(prevPos) || !(targetPosition > 0) || idx < rule.priorBarsAboveMA5) return null;
+    const previous = full[idx - 1]?._decision;
+    const lifecycle = previous?.waveContext?.lifecycle;
+    const protection = previous?.waveRejectionProtection;
+    if (!lifecycle?.active || !Number.isInteger(lifecycle.entryDay) || !(lifecycle.entryClose > 0)
+        || idx - lifecycle.entryDay < rule.priorBarsAboveMA5
+        || protection?.active || protection?.recoveryPending || protection?.status === 'recovery_hold') return null;
+
+    const bar = full[idx], yesterday = full[idx - 1], earlier = full[idx - 2];
+    const ma5 = state.indicators?.ma?.[5];
+    if (!bar || bar._isLive || !(ma5?.[idx] > 0 && bar.close > lifecycle.entryClose && bar.close < ma5[idx]
+        && bar.close < yesterday.low && bar.high > bar.low
+        && yesterday.high < earlier.high && yesterday.close < earlier.close)) return null;
+    const support = Math.min(...full.slice(idx - rule.supportLookback, idx).map(row => Number(row.low)));
+    const closeLocation = (bar.close - bar.low) / (bar.high - bar.low);
+    if (!(support > 0 && bar.close <= support && closeLocation <= rule.maximumCloseLocation)) return null;
+
+    let recentCloseProfit = -Infinity;
+    for (let day = idx - rule.priorBarsAboveMA5; day < idx; day++) {
+        if (!(ma5[day] > 0 && full[day].close >= ma5[day] && full[day]._decision?.position > 0)) return null;
+        recentCloseProfit = Math.max(recentCloseProfit, full[day].close / lifecycle.entryClose - 1);
+    }
+    if (recentCloseProfit < rule.minimumPriorCloseProfit) return null;
+    // 单独记录破线证据，但复用成熟止盈状态机；最终S仍由统一提交链按仓位跨零生成。
+    return {
+        active: true, status: 'triggered', eventType: 'mature_profit_rejection',
+        triggerDay: idx, triggerDate: bar.date, triggerHigh: bar.high, triggerLow: bar.low, triggerClose: bar.close,
+        recoveryCloseLevel: bar.close, entryDay: lifecycle.entryDay, entryDate: lifecycle.entryDate,
+        entryClose: lifecycle.entryClose, sourcePosition: prevPos, targetPosition: 0, recoveryPending: false,
+        recoveryHoldRemaining: 0, ma5ProfitExit: { ma5: ma5[idx], support, closeLocation, recentCloseProfit,
+            requestBeforeExit: targetPosition, profitRatio: bar.close / lifecycle.entryClose - 1 }
+    };
 }
 
 function getWaveCurrentRejectionEventContext(idx, full, meta, prevPos, targetPosition, strategy, decisionContext) {

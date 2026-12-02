@@ -38,9 +38,11 @@ function getStockDecisionSummary(meta, decision) {
     const hasPositionExit = position === 0 && (facts.kind === 'exit' || hasCriticalExit || hasDecisionActionFlag(decision,'exit') || waveStructureExit);
     const directExitSignals = meta?.exitSignals || [];
     const waveRejection = decision?.waveRejectionProtection || { status: 'none', active: false };
+    const entryDayVeto = waveRejection.entryDayVeto || (waveRejection.status === 'entry_blocked' ? waveRejection : null);
     const isFreshEntryFailure = ['fresh_entry_failure', 'fresh_entry_downside_failure', 'fresh_entry_hard_break'].includes(waveRejection.eventType);
     const isSignalHardInvalidation = waveRejection.eventType === 'signal_hard_invalidation';
     const isStructureHardBreak = waveRejection.eventType === 'structure_hard_break';
+    const isMA5ProfitExit = !!waveRejection.ma5ProfitExit;
     const isHardInvalidationProtection = isSignalHardInvalidation || isStructureHardBreak || waveRejection.eventType === 'fresh_entry_hard_break';
     const waveEvidence = getWaveEventEvidenceText(waveRejection);
     const waveB6TrendAdd = decision?.waveB6TrendAdd || { eligible: false, applied: false };
@@ -121,11 +123,13 @@ function getStockDecisionSummary(meta, decision) {
         stateLabel = '趋势接管预警';
         observation = '轻仓观察';
         reason = '今日仅出现MACD顶背离，多头结构仍在，不直接清仓，先按趋势接管防守观察';
-    } else if (!hasCriticalExit && waveRejection.status === 'entry_blocked' && facts.kind === 'flat') {
+    } else if (!hasCriticalExit && entryDayVeto && facts.kind === 'flat') {
         event = 'rejection-entry-blocked';
         stateLabel = '压力受阻';
-        const sourceText = (waveRejection.sourceSignals || []).includes('B16') ? '周线支撑企稳信号' : '当前买入信号';
-        reason = `${waveEvidence}，形成长上影；${sourceText}原本准备轻仓建仓，本次取消建仓且不画B`;
+        const sourceText = (entryDayVeto.sourceSignals || []).includes('B16') ? '周线支撑企稳信号' : '当前买入信号';
+        const vetoEvidence = entryDayVeto === waveRejection ? waveEvidence : getWaveEventEvidenceText(entryDayVeto);
+        reason = `${vetoEvidence}，形成长上影；${sourceText}原本准备轻仓建仓，本次取消建仓且不画B`;
+        if (waveRejection.entryDayVeto) reason += `；${waveRejection.triggerDate || '上次'}清仓后的保护仍有效`;
     } else if (!hasCriticalExit && waveRejection.status === 'pressure_hold' && position > 0 && !isIncrease) {
         event = 'rejection-pressure-hold';
         stateLabel = '压力受阻观察';
@@ -143,7 +147,10 @@ function getStockDecisionSummary(meta, decision) {
         event = ({ signal_hard_invalidation:'rejection-signal-hard-invalidation', fresh_entry_hard_break:'rejection-fresh-entry-hard-break', fresh_entry_failure:'rejection-fresh-entry-failure', fresh_entry_downside_failure:'rejection-fresh-entry-downside', structure_hard_break:'rejection-structure-hard-break' })[waveRejection.eventType] || 'rejection-triggered';
         stateLabel = isStructureHardBreak ? '结构破位离场' : (isSignalHardInvalidation ? '信号硬失效' : (isFreshEntryFailure ? (position === 0 ? '新仓失败离场' : (waveRejection.eventType === 'fresh_entry_downside_failure' ? '新仓下跌防守' : '新仓压力防守')) : '冲高回落止盈'));
         const riskChange = formatPositionChangeClause(previousPosition, position, '仓位');
-        if (isSignalHardInvalidation) {
+        if (isMA5ProfitExit && position === 0) {
+            stateLabel = '5日线止盈离场';
+            reason = `${waveEvidence}，本轮持仓仍有浮盈，当前${riskChange}止盈`;
+        } else if (isSignalHardInvalidation) {
             reason = `${waveEvidence}，买入信号硬失效，当前${riskChange}并进入局部重入保护`;
         } else if (isStructureHardBreak) {
             reason = `${waveEvidence}，持仓结构失效，当前${riskChange}并进入重入保护`;
@@ -205,14 +212,14 @@ function getStockDecisionSummary(meta, decision) {
         else observation = '继续持有';
         reason = waveRejection.delayedPullback?.applied === true && waveRejection.delayedPullback.confirmationDate === meta?.currentDate
             ? `${waveRejection.delayedPullback.touchDate}回踩20日线附近后，今日收阳企稳且未再破回踩低点，恢复${position}%试探仓，并按本次确认日低点重新设置防守位`
-            : `冲高回落事件后首次恢复，当前最多恢复至${position}%仓位`;
+            : `${isMA5ProfitExit ? '5日线止盈' : '冲高回落事件'}后首次恢复，当前最多恢复至${position}%仓位`;
     } else if (!hasCriticalExit && waveRejection.status === 'recovery_hold' && facts.kind === 'hold') {
         event = 'rejection-recovering';
         stateLabel = waveRejection.reentryRoute === 'new-entry' ? '新仓观察' : '分步恢复';
         observation = '继续持有';
         reason = waveRejection.reentryRoute === 'new-entry'
             ? `新一轮建仓后仍在低仓确认期，当前保持${position}%仓位，按本轮新防守位管理风险`
-            : `冲高回落事件后仍在低仓确认期，当前保持${position}%仓位`;
+            : `${isMA5ProfitExit ? '5日线止盈' : '冲高回落事件'}后仍在低仓确认期，当前保持${position}%仓位`;
     } else if (!hasCriticalExit && waveExpiryB11TakeoverAdd.applied && facts.kind === 'increase') {
         event = 'expiry-b11-takeover-add';
         stateLabel = '回踩确认加仓';
@@ -423,7 +430,8 @@ function getStockDecisionSummary(meta, decision) {
     // 本日退档和次日观察可以同时成立；只保留最终仍有持仓、已实际生效的观察条件。
     const keepsObservation = position > 0 && !isIncrease && !hasCriticalExit;
     const nextFocus = event === 'rejection-entry-blocked'
-        ? '至少观察一个完整交易日；后续需站回风险日收盘，或收复风险日高点且事件后新的有效修复信号仍然有效，才重新考虑30%试探仓。'
+        ? (waveRejection.entryDayVeto ? '后续仍按原清仓事件的恢复条件重新评估，不按今天的压力价重置条件。'
+            : '至少观察一个完整交易日；后续需站回风险日收盘，或收复风险日高点且事件后新的有效修复信号仍然有效，才重新考虑30%试探仓。')
         : (event === 'rejection-locked'
             ? lockedNextFocus
             : (event === 'expiry-b11-takeover-add'

@@ -288,6 +288,10 @@ function getWavePressureSourceText(waveRejection) {
 
 function getWaveEventEvidenceText(waveRejection) {
     const eventDate = waveRejection?.triggerDate || '当日';
+    const ma5Exit = waveRejection?.ma5ProfitExit;
+    if (ma5Exit) {
+        return `前一日高点与收盘价已下移，${eventDate}收盘${formatPriceLevel(waveRejection.triggerClose)}跌破5日线${formatPriceLevel(ma5Exit.ma5)}，也未站稳近两日支撑${formatPriceLevel(ma5Exit.support)}，且收在当天低位`;
+    }
     const entryDate = waveRejection?.entryDate || '';
     const entryCloseLabel = entryDate ? `${entryDate}买入收盘` : '买入日收盘';
     const entryLowLabel = entryDate ? `${entryDate}买入日最低价` : '买入日最低价';
