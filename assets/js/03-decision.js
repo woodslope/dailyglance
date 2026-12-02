@@ -1,5 +1,5 @@
 // 本地决策语义兼容戳：仅失效派生结果，不同步应用或信号发布版本。
-const WAVE_DECISION_STATE_VERSION = 'wave-decision-v7';
+const WAVE_DECISION_STATE_VERSION = 'wave-decision-v8';
 
 // 决策上下文只暴露当前事实和上一状态；历史读取有明确截止日，不复制整条行情。
 const wavePolicySnapshots = new WeakMap();
@@ -977,9 +977,10 @@ function evaluateBasePositionRequest(idx, full, prevPos, context) {
     const rawMeta = getSignalMeta(idx, full, indicators), market = getMarketContext(full[idx].date);
     const rawSignals = context?.rawSignals || full[idx]?._signals || [];
     const wavePeak = getWavePeakContext(idx, full, indicators, rawMeta);
-    const risk = getRiskContext(idx, full, indicators), rawExit = getExitSeverity(rawMeta, idx, full, indicators);
+    const risk = getRiskContext(idx, full, indicators);
     const trendRegime = getTrendRegimeContext(idx, full, indicators);
     const waveContext = context ? getWaveContextForEvaluation(context,policy) : getWaveContext(idx,full,indicators,policy);
+    const rawExit = getExitSeverity(rawMeta, idx, full, indicators, waveContext);
     let waveL10TrendHandoff = getWaveL10TrendHandoffContext(idx, full, rawMeta, prevPos, policy);
     let meta = rawMeta;
     if (waveL10TrendHandoff.eligible) {
@@ -1465,7 +1466,7 @@ function getWaveRegimeQualification(idx, full, meta, waveContext, rawSignals, st
     // 所有首次建仓/止损后新交易入口读取同一资格，不让后层遗漏已成立的短期修复例外。
     // 资格不指定仓位；零目标、突破等待、防守距离及风险上限仍由原链路裁定。
     const shortRepairQualified = getWaveShortRepairContext(idx, full, meta, freshBuySignals,
-        getExitSeverity(meta, idx, full, state.indicators), 0, waveContext, strategy).qualified === true;
+        getExitSeverity(meta, idx, full, state.indicators, waveContext), 0, waveContext, strategy).qualified === true;
     return {
         support,
         nearSupport,

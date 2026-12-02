@@ -1,8 +1,8 @@
 /* DailyGlance [0] - production strategy configuration. Keep classic script order. */
 // Strategy parameters live here so ordinary UI changes do not imply a strategy-file change.
 
-const APP_BUILD = '2026-12-02-02';
-const SIGNAL_VERSION = 'v4.2.47';
+const APP_BUILD = '2026-12-02-03';
+const SIGNAL_VERSION = 'v4.2.48';
 const WAVE_GOVERNANCE_VERSION = 'wave-regime-v15';
 window.__DG_BUILD__ = APP_BUILD;
 

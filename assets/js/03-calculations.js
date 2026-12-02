@@ -778,7 +778,12 @@ function getWaveObservationBuyEvents(idx, full, ind, triggerDay, meta, strategy 
 }
 
 function getPostEventBuyScoreContext(idx, full, ind, triggerDay, strategy = STRATEGY, options = {}) {
-    const firstDay = Math.max(Number(triggerDay) + 1, idx - Math.max(1, Number(strategy?.windowDays) || 1) + 1);
+    const afterEvent = Number(triggerDay) + 1;
+    const firstDay = Math.max(afterEvent, idx - Math.max(1, Number(strategy?.windowDays) || 1) + 1);
+    const waveStockDaily = state.strategy === '波段抄底型' && state.mode === 'stock' && state.period === 'daily';
+    const resetDay = Number.isInteger(options.buySignalResetDay) ? options.buySignalResetDay : -1;
+    // 计分事件必须在窗口内；B8的三日佐证只受事件与本轮重置日约束，不受计分窗口截断。
+    const companionStartDay = waveStockDaily ? Math.max(afterEvent, resetDay + 1) : firstDay;
     const excludedSignals = new Set(options.excludedSignals || []);
     const usedSignals = new Set();
     const groupBest = new Map();
@@ -788,7 +793,7 @@ function getPostEventBuyScoreContext(idx, full, ind, triggerDay, strategy = STRA
             if (excludedSignals.has(signal)) continue;
             // 双底第二底是当天的低吸修复候选，不能像持续性趋势信号一样长期充当事件后恢复积分。
             if (signal === 'B20' && idx - day > 1) continue;
-            if (!isWindowBuySignalEligible(signal, day, full, strategy, firstDay)) continue;
+            if (!isWindowBuySignalEligible(signal, day, full, strategy, companionStartDay)) continue;
             const invalidation = getWindowSignalInvalidation(signal, day, idx, full, ind, strategy);
             if (invalidation && invalidation.reason !== 'local-price-break') continue;
             const score = getSignalScore(signal, strategy);

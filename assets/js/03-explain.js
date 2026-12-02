@@ -180,12 +180,12 @@ function hasShortTermHeatRisk(meta, risk) {
         || (meta?.warningSignals || []).includes('W1');
 }
 
-function getExitSeverity(meta, idx, full, ind) {
-    const exit = evaluateExitSeverity(meta, idx, full, ind);
+function getExitSeverity(meta, idx, full, ind, waveContext = null) {
+    const exit = evaluateExitSeverity(meta, idx, full, ind, waveContext);
     return exit;
 }
 
-function evaluateExitSeverity(meta, idx, full, ind) {
+function evaluateExitSeverity(meta, idx, full, ind, waveContext = null) {
     const exits = meta.exitSignals || [], raw = Object.keys(meta.allSignals || {});
     if (hasSignalStateFlag(meta, 'unconditional')) return createExitState(EXIT_STATE.HARD, '触发高危清仓信号');
     const strongExitSet = getStrongExitSignals(STRATEGY);
@@ -193,9 +193,16 @@ function evaluateExitSeverity(meta, idx, full, ind) {
     if (strongExitSignals.length) return createExitState(EXIT_STATE.STRONG, `触发核心破位防守：${strongExitSignals.map(s => getUserSignalText(s)).join('+')}`);
     // L7/L8 从不出现在任何策略的 exitSignals 配置里，此处只列可达的普通离场信号。
     if (exits.some(s => ['L1', 'L2', 'L3', 'L5', 'L6'].includes(s)) || (meta.warningSignals || []).length) return createExitState(EXIT_STATE.REDUCE, '短线动能转弱或过热，适合降低仓位等待结构确认');
-    if (meta.windowSignals) {
-        const recentExits = meta.windowSignals.filter(w => w.signal.startsWith('L') && (idx - w.day) >= 1 && (idx - w.day) <= 2);
-        if (recentExits.length > 0 && ind.ma?.[5] && full[idx] && full[idx].close < ind.ma[5][idx]) return createExitState(EXIT_STATE.DEFENSIVE, '近期高位释放过防守信号，尚未重获短期均线支撑');
+    if (meta.windowSignals && full[idx]?.close < ind.ma?.[5]?.[idx]) {
+        const governedWaveStock = waveContext?.inScope && state.strategy === '波段抄底型' && state.mode === 'stock' && state.period === 'daily';
+        // 近两日防守读取实际事件，不让窗口内较早的同类离场信号遮住新事件。
+        const hasRecentExit = governedWaveStock
+            ? [idx - 1, idx - 2].some(day => (full[day]?._signals || []).some(signal =>
+                signal.startsWith('L') && STRATEGY.exitSignals?.includes(signal)
+                && !isWaveL10TrendHandoffSignal(full, day, signal, STRATEGY)
+                && !isWaveMA20TrendDefenseSignal(full, day, signal, STRATEGY)))
+            : meta.windowSignals.some(w => w.signal.startsWith('L') && (idx - w.day) >= 1 && (idx - w.day) <= 2);
+        if (hasRecentExit) return createExitState(EXIT_STATE.DEFENSIVE, '近期高位释放过防守信号，尚未重获短期均线支撑');
     }
     return createExitState(EXIT_STATE.NONE, '暂未看到需要立即防守的核心离场信号');
 }

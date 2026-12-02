@@ -264,7 +264,8 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
         const blockedByRiskSignal = (config.blockingSignals || []).some(signal => rawSignals.includes(signal));
         const recoveredRiskHigh = Number.isFinite(close) && close > Number(previous.triggerHigh);
         const hasFreshPostEventSignal = (meta?.windowScoreSignals || []).some(signal => Number(signal.day) > Number(previous.triggerDay));
-        const postEvent = getPostEventBuyScoreContext(idx, full, state.indicators, previous.triggerDay, strategy);
+        const postEvent = getPostEventBuyScoreContext(idx, full, state.indicators, previous.triggerDay, strategy,
+            { buySignalResetDay: meta?.buySignalResetDay });
         const freshRecoveryConfig = config.strongFreshRecovery || {};
         const freshRecoveryEvents = new Set(freshRecoveryConfig.eventTypes || []);
         const minimumPostEventScore = Math.max(1, Number(strategy?.buyThreshold) || 4);
@@ -559,7 +560,8 @@ function getWaveMA5ProfitExitContext(idx, full, prevPos, targetPosition, rule) {
         if (!(ma5[day] > 0 && full[day].close >= ma5[day] && full[day]._decision?.position > 0)) return null;
         recentCloseProfit = Math.max(recentCloseProfit, full[day].close / lifecycle.entryClose - 1);
     }
-    if (recentCloseProfit < rule.minimumPriorCloseProfit) return null;
+    // 除法和减1会把恰好达标的浮盈表示成略低于门槛；只容忍浮点精度误差。
+    if (recentCloseProfit < rule.minimumPriorCloseProfit - Number.EPSILON) return null;
     // 单独记录破线证据，但复用成熟止盈状态机；最终S仍由统一提交链按仓位跨零生成。
     return {
         active: true, status: 'triggered', eventType: 'mature_profit_rejection',
