@@ -303,16 +303,6 @@ body { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Sego
 .index-dash-card .n { font-size: var(--text-base); color: var(--text-dim); font-weight: 500; }
 .index-dash-card .s { font-size: var(--text-lg); font-weight: 700; }
 
-.market-gate-header { margin-top: var(--space-3); margin-bottom: var(--space-2); padding-bottom: var(--space-1); }
-.market-gate-panel { padding: 8px 10px; gap: 5px; }
-.market-gate-panel .action-line { align-items: center; gap: var(--space-2); }
-.market-gate-panel .action-name { font-size: 15px; line-height: 1.2; }
-.market-gate-panel .action-sub { padding-top: 5px; font-size: 10px; line-height: 1.35; }
-.market-core-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding-top: 5px; border-top: 1px solid var(--border-light); }
-.market-core-state { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.market-core-state .n { color: var(--text-dim); font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.market-core-state .s { font-size: 11px; font-weight: 700; line-height: 1.2; }
-
 .signal-section-title { font-size: var(--text-sm); font-weight: 600; margin-bottom: var(--space-2); margin-top: var(--space-3);}
 .signal-section-title:first-child { margin-top: 0; }
 .signal-row { display: flex; justify-content: space-between; align-items: center; font-size: var(--text-base); color: var(--text-main); padding: var(--space-2) var(--space-2); background: var(--inner-bg); border-radius: var(--radius-sm); border: 1px solid var(--border-light); transition: background var(--transition-instant); margin-bottom: var(--space-1); }
@@ -348,9 +338,6 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
 .nav-list-item .lname-wrap { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2); }
 .watchlist-select-target { border-radius: var(--radius-sm); }
 .nav-list-item .lname { min-width: 0; font-size: var(--text-md); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-main); }
-.index-role { flex-shrink: 0; padding: 1px 4px; border-radius: 3px; font-size: 9px; font-weight: 700; line-height: 1.3; border: 1px solid var(--border-light); }
-.index-role.core { color: var(--blue-text); background: rgba(55, 101, 237, 0.10); border-color: rgba(55, 101, 237, 0.20); }
-.index-role.observe { color: var(--text-dim); background: rgba(255, 255, 255, 0.02); }
 .nav-list-item .wl-sub-left { display: flex; align-items: center; gap: var(--space-2); min-width: 0; flex: 1; }
 .nav-list-item .lcode { font-size: var(--text-xs); color: var(--text-dim); flex-shrink: 0; letter-spacing: 0.02em; }
 .nav-list-item .lquote { display: flex; align-items: baseline; justify-content: flex-end; gap: var(--space-2); min-width: 0; margin-left: auto; }
@@ -818,8 +805,7 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
     .dailyglance-app #indexNavList,
     .dailyglance-app #stockNavList { flex: 0 0 auto; min-height: 0; overflow: visible; }
     .dailyglance-app .index-list-sticky-head,
-    .dailyglance-app .watchlist-header-slot,
-    .dailyglance-app #leftMarketContext { display: none; }
+    .dailyglance-app .watchlist-header-slot { display: none; }
     .dailyglance-app .index-list-items {
         flex: 0 0 auto;
         width: calc(100% + var(--space-3) * 2);

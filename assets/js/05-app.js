@@ -1696,39 +1696,6 @@ async function _selectStockImpl(code, name, secid = '', type = '', tencentSymbol
     }
 }
 
-function updateLeftMarketContext(date) {
-    const container = document.getElementById('leftMarketContext');
-    if(!container) return;
-
-    const market = getMarketContext(date);
-    const panelClass = market.cls === 'bull' ? 'panel-bull' : (market.cls === 'bear' ? 'panel-bear' : 'panel-info');
-    const textClass = market.cls === 'bull' ? 'text-bull' : (market.cls === 'bear' ? 'text-bear' : 'text-main');
-    // 这张卡只做环境浏览：个股仓位早已不看核心宽基，指数上限也只在真正被截断的那天才有意义。
-    // 因此不再用大字号常驻展示上限数字，避免被读成一条针对当前标的的仓位建议；
-    // 实际生效的上限仍由右侧结论面板在当天说明。
-    const detailHtml = market.trends.map(t => `
-        <div class="market-core-state">
-            <span class="n">${t.name}</span>
-            <span class="s ${t.score>0?'text-bull':t.score<0?'text-bear':'text-main'}">${t.state}</span>
-        </div>
-    `).join('');
-
-    container.innerHTML = `
-        <div class="stock-header market-gate-header">
-            <div class="title-wrap"><span>核心宽基环境</span></div>
-        </div>
-        <div class="action-panel market-gate-panel ${panelClass}">
-            <div class="action-line">
-                <div class="action-name ${textClass}">${escapeHTML(market.label)}</div>
-            </div>
-            <div class="action-sub text-dim">
-                ${escapeHTML(market.reason)}
-            </div>
-            <div class="market-core-grid">${detailHtml}</div>
-        </div>
-    `;
-}
-
 function markLeftListRefreshForActiveTab(txn = null, patch = {}) {
     if (typeof markLeftListRefreshTime === 'function' && (state.tab === 'index' || state.tab === 'stock' || state.mode === 'index' || state.mode === 'stock')) {
         const refreshTxn = txn && typeof txn === 'object' ? txn : beginRefreshTransaction('leftList', { source: 'left-list' });
@@ -1805,8 +1772,6 @@ function renderIndexList() {
     const html = INDEX_IDS.map(id => {
         const config = INDEX_CONFIG[id];
         const active = state.id === id && state.mode === 'index' ? 'active' : '';
-        const roleText = CORE_MARKET_INDEX_IDS.includes(id) ? '核心宽基' : '仅观察';
-        const roleClass = CORE_MARKET_INDEX_IDS.includes(id) ? 'core' : 'observe';
         const indexCode = (config.tencent || id).toUpperCase();
         const quoteDisplay = getLeftQuoteDisplay(id);
         
@@ -1817,7 +1782,6 @@ function renderIndexList() {
                 <div class="nav-list-main">
                     <div class="lname-wrap">
                         <span class="lname">${config.name}</span>
-                        <span class="index-role ${roleClass}">${roleText}</span>
                     </div>
                 </div>
                 <div class="nav-list-sub">
@@ -1832,17 +1796,9 @@ function renderIndexList() {
         <div class="index-list-sticky-head">${renderLeftListHeader('市场与板块指数', { area: 'index-list' })}</div>
         <div class="index-list-items">
             <div>${html}</div>
-            <div id="leftMarketContext"></div>
         </div>
     `;
     
-    const rd = getActiveData();
-    if (rd && rd.length > 0) {
-        const safeIdx = getSafeIndex(rd);
-        if (safeIdx >= 0 && safeIdx < rd.length) updateLeftMarketContext(rd[safeIdx].date);
-    } else {
-        updateLeftMarketContext(getBJDate().toISOString().split('T')[0]);
-    }
     scrollActiveMobileNavItemIntoView(container);
 }
 

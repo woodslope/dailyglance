@@ -1348,15 +1348,13 @@ function safeUpdateSidebar(options = {}) {
             !!item._isLive,
             getDecisionSignature(decision),
             decision?.prevAdv ?? '',
+            decision?.marketGate?.type || '',
+            decision?.marketGate?.cap ?? '',
+            decision?.marketGate?.strengthTier || '',
             SIGNAL_VERSION,
             APP_BUILD
         ].join('_');
         
-        if (state.mode === 'index') {
-            updateLeftMarketContext(item.date);
-            PERF.mark(perfTrace, 'left-context');
-        }
-
         if (renderCache.has(cacheKey)) { 
             applySidebarHTML(renderCache.get(cacheKey), cacheKey, options);
             updateNavCapsuleVisuals(safeIdx, rd.length); 
@@ -1378,10 +1376,6 @@ function safeUpdateSidebar(options = {}) {
         PERF.end(perfTrace, { status: 'cache-miss', date: item.date });
     } else {
         applySidebarHTML({ priceHtml: '', analysisHtml: '', isHide: true });
-        if (state.mode === 'index') { 
-            const ctx = document.getElementById('leftMarketContext'); 
-            if(ctx) ctx.innerHTML = ''; 
-        }
         PERF.end(perfTrace, { status: 'empty-data' });
     }
 }

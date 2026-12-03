@@ -463,6 +463,25 @@ function getStockDecisionSummary(meta, decision) {
     };
 }
 
+function getEffectiveIndexMarketGate(gate, position, previousPosition) {
+    // 指数规则返回的是上游审批结果；若后续防守给出更低仓位，不能把最终动作归因于宽基。
+    if (gate?.type === 'entry-blocked' && position === 0 && previousPosition === 0) return gate;
+    if (gate?.type === 'increase-capped' && Number.isFinite(gate.cap)
+        && position < Math.max(...POSITION_STEPS)
+        && position === Math.max(previousPosition, gate.cap)) return gate;
+    return null;
+}
+
+function getIndexMarketLimitText(gate, position, previousPosition) {
+    const indexNames = '沪深300、中证500、中证1000';
+    if (gate.type === 'entry-blocked') return `${indexNames}的行情数据还没补齐，本次暂不开仓，维持0%`;
+    if (gate.cap === 0) return `${indexNames}的行情数据还没补齐，本次不加仓，维持${position}%风险仓位`;
+    const strength = gate.strengthTier === 'independent' ? '当前指数自身走强，但' : '';
+    const result = position === previousPosition ? `本次不加仓，维持${position}%风险仓位`
+        : previousPosition === 0 ? `本次风险仓位只开到${position}%` : `本次风险仓位只加到${position}%`;
+    return `${strength}${indexNames}中至少两项走弱，${result}`;
+}
+
 function getIndexDecisionSummary(meta, decision) {
     const facts = getConclusionPositionFacts(decision);
     const { position, previousPosition, isEntry, isIncrease, isReduce } = facts;
@@ -478,7 +497,6 @@ function getIndexDecisionSummary(meta, decision) {
     const scoreIsEmpty = (meta?.windowScore ?? 0) <= 0;
     const scoreBelowThreshold = Number.isFinite(threshold) && (meta?.windowScore ?? 0) < threshold;
     const basePositionIsEmpty = Number.isFinite(basePosition) ? basePosition <= 0 : scoreBelowThreshold;
-    const marketGate = decision?.marketGate || {};
     const directExitSignals = meta?.exitSignals || [];
     const strongExitSet = getStrongExitSignals(STRATEGY);
     const strongExitSignals = directExitSignals.filter(signal => strongExitSet.has(signal));
@@ -496,11 +514,14 @@ function getIndexDecisionSummary(meta, decision) {
 
     const freshFailure = !hasCriticalExit && !isIncrease && waveRejection.status === 'triggered' && isFreshEntryFailure;
     const expiryObservation = !freshFailure && !hasCriticalExit && !meta?.inCooldown && !isIncrease && position > 0 && waveExpiryHandoff.applied;
+    const marketGate = !hasCriticalExit && !meta?.inCooldown && !freshFailure && !expiryObservation
+        ? getEffectiveIndexMarketGate(decision?.marketGate, position, previousPosition) : null;
     let stateLabel = '指数动能不足';
     if (hasCriticalExit) {
         stateLabel = '指数破位防守';
     } else if (position === 0) {
-        stateLabel = meta?.inCooldown ? '指数冷静期' : (hasPositionExit ? (basePositionIsEmpty && directExitSignals.length === 0 ? '指数动能失效' : '指数风险防守') : '指数动能不足');
+        stateLabel = meta?.inCooldown ? '指数冷静期' : (marketGate ? '指数暂缓开仓'
+            : (hasPositionExit ? (basePositionIsEmpty && directExitSignals.length === 0 ? '指数动能失效' : '指数风险防守') : '指数动能不足'));
     } else if (position <= 30) {
         stateLabel = hasDecisionActionFlag(decision,'reduce') || hasWarning ? '弱势防守' : '低位观察';
     } else if (scoreReady && position >= 50) {
@@ -554,12 +575,8 @@ function getIndexDecisionSummary(meta, decision) {
             ? `指数${directExitSignals.map(formatExitSignal).join('、')}，当前按${exitLevel}处理`
             : (decision?.exit?.detail || `当前指数按${exitLevel}处理`);
         reason = `${exitReason}，${position === 0 ? riskPositionToZero : '当前优先处理市场风险'}`;
-    } else if (marketGate.type === 'entry-blocked' && position === 0) {
-        reason = `${causeText}使指数动能积分达到 ${scoreText}，但核心宽基数据未补齐，暂不增加市场风险暴露`;
-    } else if (marketGate.type === 'increase-capped' && Number.isFinite(marketGate.cap)
-        && marketGate.cap < (Number.isFinite(basePosition) ? basePosition : Math.max(previousPosition, position))
-        && position === marketGate.cap) {
-        reason = `${causeText}，但核心宽基偏弱，本次新增风险受到限制`;
+    } else if (marketGate) {
+        reason = `${causeText}，原本支持${previousPosition === 0 ? '开仓' : '提高风险仓位'}`;
     } else if (isReduce) {
         const reduceCause = directExitSignals.length
             ? `指数${directExitSignals.map(formatExitSignal).join('、')}，当前按${exitLevel}处理`
@@ -593,7 +610,7 @@ function getIndexDecisionSummary(meta, decision) {
         : (freshFailure
             ? { code: 'index-fresh-entry-failure',
                 text: `本次按新仓防守上限执行，最终采用${position}%风险仓位，不扩大风险暴露` }
-            : null);
+            : marketGate ? { code: 'index-market-limit', text: getIndexMarketLimitText(marketGate, position, previousPosition) } : null);
     const positionWhy = indexPositionNote
         ? indexPositionNote.text
         : getPlainDisplayText(positionDetails.positionExplanation)
@@ -603,7 +620,7 @@ function getIndexDecisionSummary(meta, decision) {
     const positionWhyCode = indexPositionNote ? indexPositionNote.code : 'position-path';
     const nextFocus = expiryObservation
         ? `下一交易日需确认趋势仍支持当前风险仓位，或出现新的有效指数动能信号。若到期仍未满足上述条件，或跌破原买点防守位${formatPriceLevel(Number(waveExpiryHandoff.entryLow))}、出现离场信号，风险仓位降至0%。`
-        : getPlainDisplayText(getIndexNextFocus(meta, decision, position, hasWarning));
+        : getPlainDisplayText(getIndexNextFocus(meta, decision, position, hasWarning, marketGate));
 
     return {
         state: stateLabel,

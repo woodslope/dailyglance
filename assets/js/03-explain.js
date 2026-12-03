@@ -119,9 +119,6 @@ function getMarketContext(date) {
 
     const bull = trends.filter(t => t.score > 0), bear = trends.filter(t => t.score < 0);
 
-    // reason 只在大盘页的核心宽基环境卡片展示，因此统一按指数口径描述，不再提及个股。
-    // 只写普通机会这一档：independent 档在全量回放里仅占偏弱 bar 的 0.09%，
-    // 常驻展示会让读者以为它是常见分档。真正命中时由右侧结论面板按当天分档说明。
     let label, cls, increaseCaps = null, reason;
     if (bull.length >= 2) { label = '核心宽基偏强'; cls = 'bull'; reason = '三项核心宽基多数走强，指数新增风险不受限'; }
     else if (bear.length >= 2) {
@@ -560,7 +557,6 @@ function getStockPositionChangeDetails(meta, decision, signalCause, previousPosi
     }
 
     const referenceTarget = Number.isFinite(basePosition) ? basePosition : Math.max(previousPosition, position);
-    const marketGate = decision?.marketGate || {};
     const isCriticalExit = position === 0 && ([EXIT_STATE.HARD, EXIT_STATE.STRONG].includes(getDecisionExitStateCode(decision))
         || hasDecisionActionFlag(decision, 'hard-or-avoid'));
     if (isCriticalExit) {
@@ -595,13 +591,6 @@ function getStockPositionChangeDetails(meta, decision, signalCause, previousPosi
         }
     }
 
-    // 核心宽基只对指数路径形成新增风险上限，个股不再受它约束。
-    if (isIndex && marketGate.type === 'increase-capped' && Number.isFinite(marketGate.cap)
-        && marketGate.cap < referenceTarget && position === marketGate.cap) {
-        hasLimiter = true;
-        const tierText = marketGate.strengthTier === 'independent' ? '指数自身独立走强' : '普通机会';
-        path.push(`核心宽基偏弱时，${tierText}新增风险上限为${marketGate.cap}%，已有${currentPositionLabel}不因市场偏弱被动降低`);
-    }
     const finalChangeText = isIndex
         ? (previousPosition === 0
             ? (position === 0 ? '最终风险仓位保持0%' : `最终风险仓位由0%提高至${position}%`)
@@ -1177,7 +1166,7 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
     return `出现新的有效买入信号、且系统确认风险保持稳定后，才考虑提高仓位；若跌破${stopText}或出现离场信号，降低仓位或离场。`;
 }
 
-function getIndexNextFocus(meta, decision, position, hasWarning) {
+function getIndexNextFocus(meta, decision, position, hasWarning, marketGate) {
     const threshold = STRATEGY?.buyThreshold ?? '-';
     const currentScore = Number(meta?.windowScore);
     const numericThreshold = Number(threshold);
@@ -1185,7 +1174,6 @@ function getIndexNextFocus(meta, decision, position, hasWarning) {
     const addCondition = Number.isFinite(currentScore) && Number.isFinite(numericThreshold) && currentScore < numericThreshold
         ? scoreText
         : '指数出现新的有效动能信号';
-    const marketGate = decision?.marketGate || {};
     const warningNames = (meta?.warningSignals || []).slice(0, 2).map(getUserSignalText).join('、');
     const riskConfirmation = warningNames ? `系统确认${warningNames}对应的市场风险降温` : '系统确认市场风险降温';
     const stop = formatPriceLevel(decision?.risk?.stop);
@@ -1200,14 +1188,14 @@ function getIndexNextFocus(meta, decision, position, hasWarning) {
     if (decision?.waveRejectionProtection?.active && decision.waveRejectionProtection.status === 'triggered') {
         return getWaveTriggeredRecoveryFocus(decision.waveRejectionProtection, position, 'index');
     }
-    if (marketGate.type === 'entry-blocked') {
-        return `核心宽基数据补齐、市场允许新增风险且${scoreText}后，才考虑提高风险；若出现防守信号，保持低风险。`;
-    }
     if (position >= Math.max(...POSITION_STEPS)) {
         return `当前已是策略最高风险仓位，不再提高；若跌破${stopText}或出现离场信号，降低风险。`;
     }
-    if (marketGate.type === 'increase-capped') {
-        return `核心宽基环境改善、且${addCondition}后，才考虑超过当前新增风险上限；若跌破${stopText}或出现离场信号，降低风险。`;
+    if (marketGate) {
+        const retry = marketGate.cap === 0 ? '等三项指数的数据补齐，再看市场和当前指数是否都支持增加仓位'
+            : '等市场限制放宽，且当前指数动能仍有效，再考虑加仓';
+        const defense = position === 0 ? '若出现防守信号，继续保持0%' : `若跌破${stopText}或出现离场信号，降低风险`;
+        return `${retry}；${defense}。`;
     }
     if (position === 0) {
         return `${scoreText}后才考虑提高风险；若继续跌破${stopText}或出现防守信号，保持低风险。`;
