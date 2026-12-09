@@ -1179,7 +1179,56 @@ function renderStatusTooltipAttrs(detail = '') {
     return `title="${safeDetail}" data-tooltip="${safeDetail}" aria-label="${safeDetail}" tabindex="0"`;
 }
 
-function generateAnalysisHTML(idx, full, meta) {
+// 只从已确认的最终增仓取执行依据；加仓没有通用的首次建仓距离上限。
+function getConfirmedOpenPlan(idx, full) {
+    const bar = full?.[idx], d = bar?._decision, wave = d?.waveContext;
+    if (!wave?.inScope || bar._isLive || bar._isCachedLive || !bar.date || !Number.isFinite(bar.close) || bar.close <= 0
+        || !Number.isFinite(d.prevAdv) || !Number.isFinite(d.position) || d.prevAdv < 0 || d.position > 100 || d.position <= d.prevAdv) return null;
+    const entry = d.prevAdv === 0;
+    const holding = getDecisionDefenseDisplay(d);
+    const level = entry ? wave.entryDefense : holding?.level;
+    if (!Number.isFinite(level) || level <= 0) return null;
+    return { date:bar.date, close:bar.close, action:entry ? '建仓' : '加仓', level, holding,
+        label:entry ? (wave.entryDefenseSource === 'local-signal' ? '局部防守位' : '结构防守位') : holding.label,
+        limit:entry ? getWaveEntryDistanceLimit(idx, full, wave) : null };
+}
+
+function getNextOpenRiskNote(idx, full) {
+    if (state.mode !== 'stock' || state.period !== 'daily' || state.strategy !== '波段抄底型') return '';
+    const bar = full?.[idx];
+    if (!bar) return '';
+    const notes = [], prior = getConfirmedOpenPlan(idx - 1, full), open = bar.open;
+    if (prior && bar.date > prior.date) {
+        const source = bar._isCachedLive ? '缓存暂报开盘' : bar._isLive ? '盘中暂报开盘' : '开盘';
+        const anchor = `${prior.label}${formatPriceLevel(prior.level)}`;
+        const prefix = `${prior.date.slice(5)}未执行的${prior.action}建议：`;
+        if (!Number.isFinite(open) || open <= 0) notes.push(`${prefix}缺少有效开盘价，不能核算执行风险。`);
+        else {
+            const at = `${source}${formatPriceLevel(open)}`, gap = (open - prior.level) / open;
+            const broken = prior.holding && open < prior.holding.level ? `${prior.holding.label}${formatPriceLevel(prior.holding.level)}`
+                : open < prior.level ? anchor : '';
+            if (broken) notes.push(`${prefix}${at}已低于${broken}，不要照原计划${prior.action}。`);
+            else if (open === prior.level || open === prior.holding?.level) notes.push(`${prefix}${at}正好在防守位上，没有价格缓冲，执行前需复核。`);
+            else if (prior.limit !== null && gap > prior.limit) {
+                const distance = formatRatioPercent(gap, 2), limit = formatRatioPercent(prior.limit, 2);
+                notes.push(`${prefix}${at}距${anchor}${distance === limit ? '已略超' : `为${distance}，超过`}原上限${limit}，不宜按原计划追价。`);
+            } else if (prior.limit === null && open > prior.close && prior.level <= prior.close) {
+                const before = formatRatioPercent((prior.close - prior.level) / prior.close, 2), after = formatRatioPercent(gap, 2);
+                if (before !== after) notes.push(`${prefix}${at}，距${anchor}由${before}扩大到${after}，需重估新增仓位。`);
+            }
+        }
+    }
+    const today = getConfirmedOpenPlan(idx, full);
+    if (today) {
+        const anchor = `${today.label}${formatPriceLevel(today.level)}`;
+        const higherFloor = today.holding?.level > today.level ? `${today.holding.label}${formatPriceLevel(today.holding.level)}` : '';
+        notes.push(today.limit !== null ? `若尚未建仓，下个交易日先看开盘：低于${higherFloor || anchor}，或距${higherFloor ? anchor : '它'}超过${formatRatioPercent(today.limit, 2)}，不要沿用本次建议。`
+            : `若尚未加仓，下个交易日先按开盘价核对${anchor}；破位不按原计划加，高开要重估新增风险。`);
+    }
+    return notes.join(' ');
+}
+
+function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNote(idx, full)) {
     const fmt = value => value > 0 ? formatPriceLevel(value) : '--';
     if (!full || !full[idx]) return '';
 
@@ -1282,7 +1331,7 @@ function generateAnalysisHTML(idx, full, meta) {
                 </div>
                 <div class="decision-reason-row">
                     <span>接下来关注：</span>
-                    <div>${escapeHTML(conclusionCopy(nextFocusText))}</div>
+                    <div>${escapeHTML(conclusionCopy(nextFocusText))}${openRiskNote ? ' ' + escapeHTML(openRiskNote) : ''}</div>
                 </div>
             </div>
             <div class="level-line">
@@ -1321,6 +1370,7 @@ function safeUpdateSidebar(options = {}) {
             void requestCurrentCalculationRender();PERF.end(perfTrace,{status:'calculation-pending'});return;
         }
         const displayMode = state.displayStatus?.[state.id]?.mode || '';
+        const openRiskNote = getNextOpenRiskNote(safeIdx, rd);
         const cacheKey = [
             state.id,
             item.date,
@@ -1331,6 +1381,7 @@ function safeUpdateSidebar(options = {}) {
             item.close,
             rd[safeIdx - 1]?.close,
             item.vol,
+            openRiskNote,
             displayMode,
             !!item._isLive,
             getDecisionSignature(decision),
@@ -1350,7 +1401,7 @@ function safeUpdateSidebar(options = {}) {
         }
 
         const prev = safeIdx > 0 ? rd[safeIdx - 1] : null;
-        const htmlBundle = generateSidebarBundle(item, prev, safeIdx, rd);
+        const htmlBundle = generateSidebarBundle(item, prev, safeIdx, rd, openRiskNote);
         PERF.mark(perfTrace, 'bundle');
         
         if (renderCache.size >= SYS_CONFIG.RENDER_CACHE_SIZE) {
@@ -1815,7 +1866,7 @@ function updateDataStatusRefreshBadge(item = null, id = state.id, full = null) {
     }
 }
 
-function generateSidebarBundle(item, prev, safeIdx, rd) {
+function generateSidebarBundle(item, prev, safeIdx, rd, openRiskNote) {
     if (!item) return { priceHtml: '', analysisHtml: '', isHide: true };
     
     const activeSecurity = typeof getActiveSecurityTarget === 'function' ? getActiveSecurityTarget() : null;
@@ -1870,7 +1921,7 @@ function generateSidebarBundle(item, prev, safeIdx, rd) {
     const meta = getSignalMeta(safeIdx, rd, state.indicators);
     return { 
         priceHtml, 
-        analysisHtml: generateAnalysisHTML(safeIdx, rd, meta), 
+        analysisHtml: generateAnalysisHTML(safeIdx, rd, meta, openRiskNote),
         isHide: false 
     };
 }

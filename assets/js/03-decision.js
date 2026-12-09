@@ -1346,6 +1346,14 @@ function getWaveFreshGroupKeys(signals, strategy = STRATEGY) {
         .map(signal => getScoreGroupKey(strategy, signal)))];
 }
 
+// 入场日的距离预算。次日执行提示复用同一日的价格和 ATR，不拿次日波动重定预算。
+function getWaveEntryDistanceLimit(idx, full, waveContext, strategy = STRATEGY) {
+    const close = Number(full?.[idx]?.close);
+    const atr14 = Number(waveContext?.box?.atr14) || getWaveAtr14At(idx, full);
+    return Math.min(Number(strategy?.waveRegimePolicy?.entry?.minimumDefenseDistanceRatio) || 0.06,
+        Number.isFinite(atr14) && close > 0 ? (Number(strategy?.waveRegimePolicy?.entry?.maximumDefenseAtr) || 2) * atr14 / close : 0.06);
+}
+
 function getWaveEntryDefenseContext(idx, full, waveContext, rawSignals, strategy = STRATEGY, options = {}) {
     const signalLow = Number(full?.[idx]?.low);
     const close = Number(full?.[idx]?.close);
@@ -1383,7 +1391,6 @@ function getWaveEntryDefenseContext(idx, full, waveContext, rawSignals, strategy
         hardDefense = signalLow;
         supportSource = 'event-recovery-signal-low';
     }
-    const atr14 = Number(waveContext?.box?.atr14) || getWaveAtr14At(idx, full);
     // 首次低吸的距离检查使用当次信号局部失效位，避免把远处历史结构位误当作建仓日的唯一风险锚。
     // hardDefense 不变，仍由生命周期持有并负责后续结构硬失效；首次建议30%/50%/80%都须通过这项距离检查。
     const useLocalDefenseForDistance = strategy?.waveRegimePolicy?.entry?.useLocalDefenseForDistance !== false;
@@ -1391,12 +1398,7 @@ function getWaveEntryDefenseContext(idx, full, waveContext, rawSignals, strategy
     const entryDefense = useLocalDefenseForDistance && hasUsableLocalDefense ? localDefense : hardDefense;
     const entryDefenseSource = useLocalDefenseForDistance && hasUsableLocalDefense ? 'local-signal' : supportSource;
     const distanceRatio = Number.isFinite(entryDefense) && close > 0 ? (close - entryDefense) / close : Infinity;
-    const maxRatio = Math.min(
-        Number(strategy?.waveRegimePolicy?.entry?.minimumDefenseDistanceRatio) || 0.06,
-        Number.isFinite(atr14) && close > 0
-            ? (Number(strategy?.waveRegimePolicy?.entry?.maximumDefenseAtr) || 2) * atr14 / close
-            : 0.06
-    );
+    const maxRatio = getWaveEntryDistanceLimit(idx, full, waveContext, strategy);
     return {
         localDefense, hardDefense, entryDefense, supportSource, entryDefenseSource, distanceRatio, maximumDistanceRatio: maxRatio,
         acceptable: distanceRatio >= 0 && distanceRatio <= maxRatio
