@@ -237,7 +237,7 @@ let state = {
     pendingIndicatorMutation: null,
     watchlist: [],
     stockId: null,
-    strategy: '稳健趋势型',
+    strategy: ACTIVE_STRATEGY_NAME,
     isFrozen: false
 };
 let globalSelectionSeq = 0;
@@ -265,13 +265,13 @@ function applyHistoryNavigationState({ lockIdx, isFrozen }) {
 }
 
 function setActiveStrategy(name) {
-    if (!STRATEGIES[name]) return false;
+    if (!Object.hasOwn(STRATEGIES, name)) return false;
     for (const key of Object.keys(STRATEGY)) delete STRATEGY[key];
     Object.assign(STRATEGY, STRATEGIES[name]);
     state.strategy = name;
     return true;
 }
-setActiveStrategy('稳健趋势型');
+setActiveStrategy(ACTIVE_STRATEGY_NAME);
 
 const renderCache = new Map();
 const dateIndexCache = new Map();

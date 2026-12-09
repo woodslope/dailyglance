@@ -112,7 +112,6 @@ body { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Sego
 .toast-action:focus-visible,
 .nav-capsule .btn-sm:focus-visible,
 .sg-close:focus-visible,
-.sg-strategy button:focus-visible,
 .stock-search input:focus-visible,
 .data-status-pill:focus-visible,
 .workspace-empty-action:focus-visible,
@@ -577,22 +576,11 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
 .backtest-trade-empty { margin-top: var(--space-4); padding: var(--space-5); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); font-size: var(--text-base); text-align: center; }
 .backtest-boundary-note { margin-top: var(--space-4); font-size: var(--text-xs); line-height: 1.5; text-align: justify; }
 
-.sg-strategy { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
-.sg-strategy button { padding: var(--space-3); border: 1px solid var(--border-color); background: var(--inner-bg); color: var(--text-dim); border-radius: var(--radius-sm); cursor: pointer; font-size: var(--text-md); font-weight: 600; text-align: left; transition: all var(--transition-instant); }
-.sg-strategy button:hover { border-color: var(--text-dim); color: var(--text-main); }
-.sg-strategy button.active { border-color: var(--blue-action); background: var(--bg-blue-light); color: var(--blue-text); }
-.sg-strategy button .sg-desc { display: block; font-weight: 400; font-size: var(--text-sm); color: var(--text-dim); margin-top: var(--space-1); line-height: 1.5; }
 .signal-config-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-2); }
-.settings-strategy-block { padding: var(--space-3) var(--space-4); }
-.settings-strategy-title { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2); }
-.settings-current-strategy { color: var(--blue-text); font-size: var(--text-sm); font-weight: 600; }
-.settings-strategy-grid { gap: var(--space-2); }
-.settings-strategy-option { min-height: 64px; }
-.settings-strategy-option strong { display: block; }
-.settings-boundary-note { margin-top: var(--space-3); color: var(--text-dim); font-size: var(--text-sm); line-height: 1.55; }
 
 .strategy-page-launch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--inner-bg); }
 .strategy-page-launch .text-dim { display: block; margin-top: 3px; font-size: var(--text-sm); line-height: 1.5; }
+.strategy-page-launch .settings-strategy-name { display: block; margin: var(--space-1) 0; color: var(--text-main); font-size: var(--text-xl); }
 .strategy-page-link { flex: 0 0 auto; padding: var(--space-2) var(--space-3); border: 1px solid var(--blue-action); border-radius: var(--radius-sm); background: var(--bg-blue-light); color: var(--blue-text); font-size: var(--text-sm); font-weight: 700; text-decoration: none; white-space: nowrap; }
 .strategy-page-link:hover { filter: brightness(1.12); }
 
@@ -1059,7 +1047,7 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
     .dailyglance-app .workspace-empty-action,
     .dailyglance-app .state-retry-action { min-height: 44px; }
 
-    /* 手机上只保留策略切换，研究入口和诊断面板仍属于电脑端。 */
+    /* 手机上只保留简短策略说明，配置参考入口和诊断面板仍属于电脑端。 */
     .dailyglance-app #helpOverlay,
     .dailyglance-app #perfOverlay { display: none !important; }
     .dailyglance-app #settingsOverlay {
@@ -1073,12 +1061,10 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
         max-height: min(88dvh, 720px);
         border-radius: var(--radius-lg);
     }
-    .dailyglance-app #settingsPanel .strategy-page-launch { display: none; }
+    .dailyglance-app #settingsPanel .strategy-page-link { display: none; }
     .dailyglance-app #settingsPanel .sg-header { padding: var(--space-4); }
     .dailyglance-app #settingsPanel .sg-body { padding: var(--space-4); }
     .dailyglance-app #settingsPanel .sg-close { width: 44px; height: 44px; flex: 0 0 44px; }
-    .dailyglance-app #settingsPanel .sg-strategy { grid-template-columns: minmax(0, 1fr); }
-    .dailyglance-app #settingsPanel .settings-strategy-option { min-height: 72px; }
     .dailyglance-app .custom-modal-btn { min-height: 44px; font-size: var(--text-lg); }
     .dailyglance-app #toastContainer {
         bottom: max(var(--space-4), env(safe-area-inset-bottom));

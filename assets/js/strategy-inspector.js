@@ -2,7 +2,7 @@
     'use strict';
 
     const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-    const strategies = typeof STRATEGIES === 'object' ? STRATEGIES : {};
+    const strategy = STRATEGIES[ACTIVE_STRATEGY_NAME];
     const signalScores = typeof SIGNAL_SCORES === 'object' ? SIGNAL_SCORES : {};
     const signalDesc = typeof SIGNAL_DESC === 'object' ? SIGNAL_DESC : {};
     const signalTypes = {
@@ -10,15 +10,6 @@
         exit: { title: '离场信号', className: 'exit', note: '用于降低仓位、离场或阻止继续加仓。', empty: '当前策略没有配置离场信号。' },
         warning: { title: '预警信号', className: 'warning', note: '用于提示风险或限制，不单独等同于卖出。', empty: '当前策略没有配置预警信号。' }
     };
-    const firstStrategyName = Object.keys(strategies)[0] || '';
-    let applicationName = '';
-    try {
-        const storedStrategyName = localStorage.getItem('quant_strategy');
-        applicationName = storedStrategyName && strategies[storedStrategyName] ? storedStrategyName : firstStrategyName;
-    } catch (error) {
-        // 偏好读取失败不阻断只读浏览，也不把默认浏览策略冒充应用当前策略。
-    }
-    let activeName = applicationName || firstStrategyName;
 
     function getSignalScore(signal, strategy) {
         return Number(strategy?.signalWeights?.[signal] ?? signalScores[signal] ?? 0);
@@ -63,25 +54,16 @@
         </article>`;
     }
 
-    function renderTabs() {
-        const target = document.getElementById('strategyTabs');
-        target.innerHTML = Object.entries(strategies).map(([name, config]) => `<button type="button" class="strategy-tab${name === activeName ? ' active' : ''}" data-strategy="${esc(name)}" aria-pressed="${name === activeName}"><strong>${esc(name)}</strong><span>${esc(config.desc || '')}</span></button>`).join('');
-        target.querySelectorAll('.strategy-tab').forEach(button => button.addEventListener('click', () => {
-            activeName = button.dataset.strategy;
-            render();
-        }));
-    }
-
     function renderOverview(strategy) {
         const watchPosition = Number(strategy.watchPosition) || 0;
         const signalVersion = typeof SIGNAL_VERSION !== 'undefined' ? SIGNAL_VERSION : '--';
         const groupsCount = Array.isArray(strategy.scoreGroups) ? strategy.scoreGroups.length : 0;
         document.getElementById('strategyOverview').innerHTML = `
             <div class="overview-main">
-                <span class="overview-label">正在查看策略</span>
-                <strong class="overview-value">${esc(activeName)}</strong>
+                <span class="overview-label">策略名称</span>
+                <strong class="overview-value">${esc(ACTIVE_STRATEGY_NAME)}</strong>
                 <p class="overview-description">${esc(strategy.desc || '未提供策略说明。')}</p>
-                <div class="overview-status"><span class="status-mark${activeName === applicationName ? ' is-current' : ''}">${activeName === applicationName ? '应用当前' : '只读浏览'}</span><span class="overview-version mono">信号版本 ${esc(signalVersion)}</span></div>
+                <div class="overview-status"><span class="overview-version mono">信号版本 ${esc(signalVersion)}</span></div>
             </div>
             <div class="overview-fact"><span class="overview-label">买入门槛</span><strong class="overview-value mono">${esc(strategy.buyThreshold ?? '--')} 分</strong><span class="overview-detail">窗口参数 ${esc(strategy.windowDays ?? '--')}</span></div>
             <div class="overview-fact"><span class="overview-label">观察仓参数</span><strong class="overview-value mono">${watchPosition}%</strong><span class="overview-detail">配置值，非当前仓位</span></div>
@@ -111,10 +93,8 @@
     }
 
     function render() {
-        const strategy = strategies[activeName] || {};
         const current = document.getElementById('strategyCurrent');
-        if (current) current.textContent = `应用当前：${applicationName || '无法读取'}`;
-        renderTabs();
+        if (current) current.textContent = `应用当前：${ACTIVE_STRATEGY_NAME}`;
         renderOverview(strategy);
         renderSignals(strategy);
         renderScores(strategy);
@@ -123,10 +103,5 @@
 
     const build = typeof APP_BUILD !== 'undefined' ? APP_BUILD : (window.__DG_BUILD__ || '--');
     document.getElementById('strategyBuild').textContent = `构建 ${build}`;
-    window.addEventListener('storage', event => {
-        if (event.key !== 'quant_strategy' || !strategies[event.newValue]) return;
-        applicationName = event.newValue;
-        render();
-    });
     render();
 })();

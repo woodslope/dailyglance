@@ -126,15 +126,6 @@ const freezePlugin = {
     beforeEvent: () => true
 };
 
-function getStrategyShortLabel(strategyName = state.strategy) {
-    return ({
-        '稳健趋势型': '稳健',
-        '波段抄底型': '波段',
-        '突破追涨型': '突破',
-        '综合全能型': '综合'
-    })[strategyName] || String(strategyName || '').trim();
-}
-
 // 手机只折叠补充信息；状态、仓位、原因与失效条件始终可见。
 const compactDisclosureState = Object.create(null);
 
@@ -173,11 +164,7 @@ function renderWaveEnvironmentLabel(decision) {
 
 function getConclusionTitleHTML(isIndexMode) {
     const titleText = isIndexMode ? '大盘每日结论' : '个股每日结论';
-    const strategyLabel = getStrategyShortLabel();
-    const strategyHtml = strategyLabel
-        ? `<span class="conclusion-strategy-label">（${escapeHTML(strategyLabel)}）</span>`
-        : '';
-    return `${titleText}${strategyHtml}`;
+    return `${titleText}<span class="conclusion-strategy-label">（波段）</span>`;
 }
 
 // 成交量柱 plugin：用 canvas 手绘，像素级对齐 K 线蜡烛

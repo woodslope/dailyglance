@@ -2258,7 +2258,7 @@ function renderPerfPanel() {
             </div>
         `;
     }).join('') : `<div class="perf-empty">${escapeHTML(emptyText)}</div>`;
-    const interactionHtml = renderTraceList(traceGroups.interaction, '先操作几次切换、绘图或策略切换，这里会出现交互耗时。');
+    const interactionHtml = renderTraceList(traceGroups.interaction, '切换标的或周期后，这里会显示交互耗时。');
     const backgroundHtml = renderTraceList(traceGroups.background, '暂无后台同步记录。');
 
     panel.innerHTML = `
@@ -2812,17 +2812,7 @@ async function init() {
     initWatchlistCrossPageSync();
     PERF.mark(startupPerf, 'load-watchlist');
     if (typeof hydrateLiveOverlayCacheState === 'function') hydrateLiveOverlayCacheState();
-    let savedStrategy = null;
-    let strategyPreferenceUnavailable = false;
-    try {
-        savedStrategy=readStoredStrategyPreference();
-    } catch (error) {
-        strategyPreferenceUnavailable = true;
-    }
-    if(savedStrategy && STRATEGIES[savedStrategy]) { 
-        setActiveStrategy(savedStrategy); 
-    }
-    
+
     let resizeRAF = 0;
     window.addEventListener('resize', () => { 
         if (resizeRAF) return;
@@ -2895,9 +2885,5 @@ async function init() {
 
     if (startupStorage?.status && startupStorage.status !== 'available') {
         showToast('本地缓存不可用，本次仅在当前页面保留数据。', 'warn', 6000);
-    }
-
-    if (strategyPreferenceUnavailable) {
-        showToast('策略偏好读取失败，已使用默认策略；本次设置仅在当前页面生效。', 'warn', 6000);
     }
 }
