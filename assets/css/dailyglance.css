@@ -1014,6 +1014,8 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
         display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
         font-size: var(--text-md); line-height: 1.5; color: var(--text-main);
     }
+    .dailyglance-app .compact-watchlist-empty { flex: 1; align-self: center; color: var(--text-dim); }
+    .dailyglance-app .compact-watchlist-picker[hidden] { display: none; }
     .dailyglance-app .toolbar-left { flex: 1 1 auto; }
     .dailyglance-app .toolbar-right { margin-left: auto; }
     .dailyglance-app #updateDataBtn { width: 36px; height: 36px; }

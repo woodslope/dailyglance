@@ -263,7 +263,7 @@ function updateCrosshairOverlay() {
     if (li < 0) { overlay.classList.remove('active'); if (hLine) hLine.classList.remove('active'); return; }
     const xScale = mainChart.scales.x;
     const yScale = mainChart.scales.y;
-    const px = xScale.getPixelForValue(li);
+    const px = xScale.getPixelForValue(li) + (chartDragPan?.previewOffset || 0);
     if (px < xScale.left || px > xScale.right) { overlay.classList.remove('active'); if (hLine) hLine.classList.remove('active'); return; }
     const isHistorical = isHistoricalVisualState(actData, safeIdx);
 
@@ -388,6 +388,21 @@ let chartInteractionBlockSeq = 0;
 let chartInteractionIgnoreInputUntil = 0;
 const CHART_DRAG_SIDEBAR_MS = 100;
 
+// 放在主图插件列表末尾：均线、蜡烛、买卖标记一起平移，坐标轴和徽标不动。
+const compactPlotPlugin = {
+    id: 'compactPlot',
+    beforeDatasetsDraw({ctx, chartArea}) {
+        if (!chartDragPan?.previewOffset) return;
+        ctx.save();
+        ctx.beginPath(); ctx.rect(chartArea.left, chartArea.top, chartArea.width, chartArea.height); ctx.clip();
+        ctx.translate(chartDragPan.previewOffset, 0);
+    },
+    afterDatasetsDraw({ctx}) { if (chartDragPan?.previewOffset) ctx.restore(); },
+    afterUpdate(chart, {mode}) {
+        if (mode === 'resize' && chart === state.charts.main && shouldRenderCompactMainChartOnly()) updateCrosshairOverlay();
+    }
+};
+
 function cancelPendingChartHoverSelection() {
     pendingHoverIdx = -1;
     if (hoverRAF) {
@@ -410,6 +425,7 @@ function cancelChartDragPan(reason = '') {
     cancelChartDragPanFrame();
     cancelChartDragSidebarUpdate();
     chartDragPan = null;
+    if (activeDrag?.previewOffset) { state.charts.main?.draw?.(); updateCrosshairOverlay(); }
     if (activeDrag) getChartDragMainBox(activeDrag.target)?.classList?.remove('drag-panning');
     clearChartDragPreview();
 }
@@ -579,6 +595,7 @@ function startCompactChartPinch(event) {
     const chart = state.charts.main, data = getActiveData();
     if (!data?.length || !chart?.scales?.x?.width || event.touches[0].target !== chart.canvas || event.touches[1].target !== chart.canvas) return;
     event.preventDefault();
+    if (chartDragPan?.pointerCaptured) { cancelChartDragPanFrame(); applyChartDragPan(true); }
     const initial = compactPinchMetrics(event.touches, chart);
     const range = getVisibleRange(data);
     chartPinch = { chart, initial, current: initial, length: range.length, anchor: range.start + initial.fraction * (range.length - 1),
@@ -671,6 +688,31 @@ function applyChartDragPan(force = false) {
     const barWidth = chartDragPan.barWidth;
     if (!barWidth) return;
     const rawDelta = chartDragPan.currentX - chartDragPan.lastAppliedX;
+    if (chartDragPan.original) {
+        const data = getActiveData();
+        if (!data?.length) return;
+        const range = getVisibleRange(data);
+        // 以最近的整根 K 线为窗口，剩余不足半根的距离只平移绘图区。
+        const steps = Math.sign(rawDelta) * Math.round(Math.abs(rawDelta) / barWidth);
+        const lastStart = data.length - range.length;
+        const start = Math.max(0, Math.min(lastStart, range.start - steps));
+        chartDragPan.lastAppliedX += (range.start - start) * barWidth;
+        let remainder = chartDragPan.currentX - chartDragPan.lastAppliedX;
+        if ((start === 0 && remainder > 0) || (start === lastStart && remainder < 0)) {
+            chartDragPan.lastAppliedX = chartDragPan.currentX;
+            remainder = 0;
+        }
+        const previous = chartDragPan.previewOffset;
+        chartDragPan.previewOffset = force ? 0 : remainder;
+        if (setCompactChartWindow(data, start, range.length, chartDragPan.original.lockIdx)) {
+            chartDragPan.didPan = true;
+            drawViewport({ interaction: true });
+        } else if (previous !== chartDragPan.previewOffset) {
+            state.charts.main?.draw?.();
+            updateCrosshairOverlay();
+        }
+        return;
+    }
     const deltaBars = Math.trunc(rawDelta / barWidth);
     if (!force && deltaBars === 0) return;
     if (deltaBars === 0) {
@@ -684,11 +726,7 @@ function applyChartDragPan(force = false) {
 
     const activeData = getActiveData();
     if (!activeData || !activeData.length) return;
-    const compact = !!chartDragPan.original;
-    const range = compact && getVisibleRange(activeData);
-    const moved = compact ? setCompactChartWindow(activeData, range.start - deltaBars, range.length, chartDragPan.original.lockIdx)
-        : panViewportByBars(deltaBars, activeData);
-    if (moved) {
+    if (panViewportByBars(deltaBars, activeData)) {
         chartDragPan.lastAppliedX += deltaBars * barWidth;
         chartDragPan.didPan = true;
         const frameNow = Date.now();
@@ -697,7 +735,7 @@ function applyChartDragPan(force = false) {
         drawViewport({ interaction: true, updateSecondary });
         if (updateSecondary) chartDragSecondaryLastAt = frameNow;
         scheduleChartDragSidebarUpdate();
-    } else if (compact) chartDragPan.lastAppliedX = chartDragPan.currentX;
+    }
 }
 
 function startChartDragPan(event) {
@@ -720,6 +758,7 @@ function startChartDragPan(event) {
         startY: event.clientY,
         currentX: event.clientX,
         lastAppliedX: event.clientX,
+        previewOffset: 0,
         barWidth,
         didMove: false,
         didPan: false,
@@ -772,8 +811,10 @@ function finishChartDragPan(event) {
     cancelChartDragSidebarUpdate();
     chartDragSecondaryLastAt = 0;
     // 手机页面滚动会取消pointer；未判定为横拖的抖动不能被force结算。
+    if (compact && drag.pointerCaptured && event.type === 'pointerup' && Number.isFinite(event.clientX)) drag.currentX = event.clientX;
     if (!compact || (drag.pointerCaptured && !cancelled)) applyChartDragPan(true);
-    if (compact && cancelled && drag.didPan) {
+    if (compact && cancelled && (drag.didPan || drag.previewOffset)) {
+        drag.previewOffset = 0;
         restoreCompactChartWindow(drag.original, getActiveData());
         drawViewport({interaction:true,updateSecondary:true});
     }
@@ -1056,7 +1097,7 @@ function renderChartViewport(perfTrace, options = {}) {
         mainOpts.scales.y.min = priceMin - pricePad;
         mainOpts.scales.y.max = priceMax + pricePad;
     }
-    uc('main', 'mainChart', { type: 'line', data: { labels, datasets: ds }, options: mainOpts, plugins: [localAlignPlugin, bsMarkerPlugin, freezePlugin] });
+    uc('main', 'mainChart', { type: 'line', data: { labels, datasets: ds }, options: mainOpts, plugins: [localAlignPlugin, bsMarkerPlugin, freezePlugin, compactPlotPlugin] });
 
     if (shouldRenderCompactMainChartOnly()) {
         updateCompactChartMeta(labels);

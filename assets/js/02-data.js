@@ -717,9 +717,8 @@ function canUseCachedLiveOverlay(id, series, cacheEntry) {
     return { ok: true, reason: '' };
 }
 
-function tryApplyCachedLiveOverlay(id, series) {
+function tryApplyCachedLiveOverlay(id, series, cacheEntry = getLiveOverlayCacheEntry(id)) {
     if (!id || !series || !series.length) return false;
-    const cacheEntry = getLiveOverlayCacheEntry(id);
     const lastBar = series[series.length - 1];
     if (lastBar && cacheEntry?.bar?.date && cacheEntry.bar.date <= lastBar.date) {
         clearLiveOverlayCache(id);
@@ -785,6 +784,7 @@ function setLiveBar(id, bar, source = 'api', meta = {}) {
     const displayMode = isPostClosePending ? 'post-close-pending' : (isCachedLive ? 'cached-live-overlay' : 'live-overlay');
     const displayReason = isPostClosePending ? '盘后待确认' : (isCachedLive ? (isSoftExpired ? '沿用盘中' : '短TTL缓存盘中') : '');
     if (repeated && Boolean(previous._isCachedLive)===isCachedLive && state.displayStatus?.[id]?.mode===displayMode) {
+        if (source === 'session') return true; // 重用已应用的报价，不是接口再次返回相同行情。
         previous._cacheAgeMs=cacheAgeMs;previous._isSoftExpiredLive=isSoftExpired;
         setDisplayStatus(id,{mode:displayMode,reason:displayReason,repeated:!isCachedLive,quoteTime:previous.quoteTime,
             quoteAt:state.displayStatus?.[id]?.quoteAt || Date.now(),cacheAgeMs,cachedAt});
@@ -879,12 +879,12 @@ function canUseRealtimeOverlay(id, series, rtBar) {
     return { ok: true, reason: '' };
 }
 
-function applyRealtimeQuoteForSeries(id, series, rtBar) {
+function applyRealtimeQuoteForSeries(id, series, rtBar, source = 'api') {
     if (dataTaskRuntime.resetting) return 'skipped';
     if (rtBar && isOlderRealtimeQuote(id,rtBar)) return state.liveBars?.[id]?._isCachedLive ? 'cached-overlay' : 'skipped';
     const overlayGate = canUseRealtimeOverlay(id, series, rtBar);
     if (overlayGate.ok) {
-        return setLiveBar(id, rtBar) ? 'overlay' : 'skipped';
+        return setLiveBar(id, rtBar, source) ? 'overlay' : 'skipped';
     }
     if (rtBar && isValidPrice(rtBar.close, id)) {
         if (overlayGate.reason === 'quote-date-not-today' && tryApplyCachedLiveOverlay(id, series)) return 'cached-overlay';
@@ -897,6 +897,16 @@ function applyRealtimeQuoteForSeries(id, series, rtBar) {
         return 'cleared';
     }
     return 'skipped';
+}
+
+function applyQuoteAfterHistory(id, series, restoreCache = true) {
+    const quote = getQuoteBar(id);
+    const hasSessionQuote = quote && !quote._isCachedLive && isMarketOpen();
+    if (!hasSessionQuote && !restoreCache) return;
+    // 先读取跨标签页的最新缓存供时间校验，但同一笔报价优先使用本会话的网络来源。
+    const cached = getLiveOverlayCacheEntry(id);
+    if (hasSessionQuote && applyRealtimeQuoteForSeries(id, series, quote, 'session') !== 'skipped') return;
+    tryApplyCachedLiveOverlay(id, series, cached);
 }
 
 function clearConfirmedLiveBar(id, data) {
@@ -1643,7 +1653,7 @@ async function performConfirmedDataSync(id) {
     const fallback = patch => buildHistorySyncResult(id,hasEnough ? cached : null,{origin:memory ? 'memory' : 'cache',...patch});
     if (!isDataTaskCurrent(token)) return fallback({requestStatus:'cancelled'});
     if (!canRequestMarketData()) {
-        if (hasEnough && !state.liveBars?.[id]) tryApplyCachedLiveOverlay(id,cached);
+        if (hasEnough && !state.liveBars?.[id]) applyQuoteAfterHistory(id,cached);
         return fallback();
     }
     const networkToken = createDataTaskToken(true);
@@ -1663,9 +1673,7 @@ async function performConfirmedDataSync(id) {
     const verified = isConfirmedSeriesFreshEnough(fresh) && fresh.at(-1).date >= (cached?.at(-1)?.date || '');
     if (verified) setHistoryRefreshMeta(id,{lastSuccessAt:Date.now(),lastAttemptAt:Date.now(),lastDate:rows.at(-1).date});
     if (getDataMutationMeta(cached,rows).mode !== 'unchanged') void dbSet(id,rows,networkToken);
-    const quote = getQuoteBar(id);
-    if (quote && !quote._isCachedLive && isMarketOpen()) applyRealtimeQuoteForSeries(id,rows,quote);
-    else if (!isConfirmedSeriesFreshEnough(rows)) tryApplyCachedLiveOverlay(id,rows);
+    applyQuoteAfterHistory(id, rows, !isConfirmedSeriesFreshEnough(rows));
     return buildHistorySyncResult(id,rows,{origin:rows === cached ? (memory ? 'memory' : 'cache') : 'network',
         source:state.confirmedStatus[id]?.source || '',requestStatus:'success',verified});
 }
@@ -2158,7 +2166,7 @@ async function clearAllCache() {
             dataTaskRuntime.generation = generation;
             clearSessionDataAfterReset();
             for (const key of [SYS_CONFIG.LIVE_OVERLAY_CACHE_KEY,'dg_live_overlay_cache_v2',SECTOR_TREND_CONFIG.CACHE_KEY,
-                EXTERNAL_LEAD_STRIP_CONFIG.CACHE_KEY,...SECTOR_TREND_CONFIG.LEGACY_CACHE_KEYS,'quant_strategy','quant_strategy_generation']) {
+                SECTOR_TREND_CONFIG.CLOSES_KEY,EXTERNAL_LEAD_STRIP_CONFIG.CACHE_KEY,...SECTOR_TREND_CONFIG.LEGACY_CACHE_KEYS,'quant_strategy','quant_strategy_generation']) {
                 try { localStorage.removeItem(key); } catch (error) {}
             }
             try { localStorage.setItem(DATA_RESET_NOTIFICATION_KEY,JSON.stringify({generation,owner:PAGE_SESSION_ID,at:Date.now()})); } catch (error) {}
@@ -2225,9 +2233,7 @@ async function performCachedFetch(id, options = {}) {
         if (!isActiveFetch()) return;
         if (state.rawData[id] !== data) setRawData(id, data);
         if (typeof updatePendingSelectionPrice === 'function') updatePendingSelectionPrice(id, true);
-        tryApplyCachedLiveOverlay(id, state.rawData[id]);
-        const quote = getQuoteBar(id);
-        if (quote && !quote._isCachedLive && isMarketOpen()) applyRealtimeQuoteForSeries(id, state.rawData[id], quote);
+        applyQuoteAfterHistory(id, state.rawData[id]);
         const rd = getActiveData();
         PERF.mark(perfTrace, 'active-data', { source, points: rd?.length || 0 });
         setLockIdx(rd?.length ? rd.length - 1 : -1);

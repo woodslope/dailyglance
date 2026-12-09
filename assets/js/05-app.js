@@ -1714,9 +1714,14 @@ function updateCompactWatchlistPicker(container = document.getElementById('stock
     const button = container.querySelector('.compact-watchlist-picker');
     const name = container.querySelector('[data-compact-stock-name]');
     const count = container.querySelector('[data-compact-stock-count]');
+    const emptyLabel = container.querySelector('.compact-watchlist-empty');
+    if (emptyLabel) emptyLabel.hidden = !!state.watchlist.length;
     if (name) name.textContent = selected ? getSecurityShortName(selected) : '本机自选';
-    if (count) count.textContent = `${state.watchlist.length}只 · ${expanded ? '收起' : '选择'}`;
-    if (button) button.setAttribute('aria-expanded', String(expanded));
+    if (count) count.textContent = state.watchlist.length ? `${state.watchlist.length}只 · ${expanded ? '收起' : '选择'}` : '';
+    if (button) {
+        button.hidden = !state.watchlist.length;
+        button.setAttribute('aria-expanded', String(expanded));
+    }
     container.classList?.toggle('compact-watchlist-open', expanded);
 }
 
@@ -1768,7 +1773,21 @@ function renderActiveLeftListAfterDataApply(txn = null, patch = {}) {
 function renderIndexList() {
     const container = document.getElementById('indexNavList'); 
     if(!container) return;
-    
+    if (isCompactMobileLayout() && container.querySelector?.('.index-list-items [data-index-id]')) {
+        // 保留滚动节点和卡片，报价刷新不能打断手指在指数轨道上的位置。
+        container.querySelectorAll('[data-index-id]').forEach(button => {
+            const active = state.mode === 'index' && button.dataset.indexId === state.id;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-pressed', String(active));
+        });
+        refreshIndexListQuotes();
+        updateLeftListRefreshLabels();
+    } else buildIndexListShell(container);
+
+    scrollActiveMobileNavItemIntoView(container);
+}
+
+function buildIndexListShell(container) {
     const html = INDEX_IDS.map(id => {
         const config = INDEX_CONFIG[id];
         const active = state.id === id && state.mode === 'index' ? 'active' : '';
@@ -1778,7 +1797,7 @@ function renderIndexList() {
         const priceHtml = `<span class="lprice mono ${quoteDisplay.cl}" data-code="${id}">${quoteDisplay.priceText}</span><span class="lchange mono ${quoteDisplay.cl}" data-code="${id}">${quoteDisplay.changeText}</span>`;
             
         return `
-            <button type="button" class="nav-list-item ${active}" onclick="selectIndex('${id}')">
+            <button type="button" class="nav-list-item ${active}" data-index-id="${id}" aria-pressed="${!!active}" onclick="selectIndex('${id}')">
                 <div class="nav-list-main">
                     <div class="lname-wrap">
                         <span class="lname">${config.name}</span>
@@ -1798,8 +1817,6 @@ function renderIndexList() {
             <div>${html}</div>
         </div>
     `;
-    
-    scrollActiveMobileNavItemIntoView(container);
 }
 
 function getLeftQuoteDisplay(id) {
@@ -1847,6 +1864,7 @@ function renderWatchlist() {
         }
         container.innerHTML = `
             <div class="compact-watchlist-toolbar">
+                <span class="compact-watchlist-empty" hidden>还没有自选股</span>
                 <button type="button" class="compact-watchlist-picker" aria-expanded="false" aria-controls="compactWatchlistSearch compactWatchlistItems">
                     <strong data-compact-stock-name>本机自选</strong><span data-compact-stock-count></span>
                 </button>

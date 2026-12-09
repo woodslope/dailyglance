@@ -511,12 +511,12 @@ function getWavePeakContext(idx, full, ind, meta = null) {
     const range = high - low;
     if (![high, low, close, open].every(Number.isFinite) || range <= 0) return empty;
     const sources = [];
-    const dailyPivot = getRecentConfirmedPressureHigh(idx, full, state.period === 'weekly' ? 26 : 60, state.period === 'weekly' ? 1 : 2);
+    const dailyPivot = state.period === 'weekly' ? null : getRecentConfirmedPressureHigh(idx, full, 60, 2);
     if (dailyPivot && high >= dailyPivot.value * 0.98) sources.push({ type: 'daily-pivot', level: dailyPivot.value, day: dailyPivot.day, date: full?.[dailyPivot.day]?.date || '' });
     const weeks = state.period === 'weekly'
         ? full.slice(0, idx + 1)
         : (typeof convertDailyToWeekly === 'function' ? getCalendarWeeksUntil(full, idx) : []);
-    const weeklyPivot = getRecentConfirmedPressureHigh(weeks, weeks.length - 1, 26, 1);
+    const weeklyPivot = getRecentConfirmedPressureHigh(weeks.length - 1, weeks, 26, 1);
     if (weeklyPivot && high >= weeklyPivot.value * 0.98) sources.push({ type: 'weekly-pivot', level: weeklyPivot.value, day: weeklyPivot.day, date: weeks?.[weeklyPivot.day]?.date || '' });
     const weeklyHigh = weeks?.length ? Math.max(...weeks.slice(Math.max(0, weeks.length - 26), -1).map(row => Number(row?.high) || 0)) : 0;
     if (weeklyHigh > 0 && high >= weeklyHigh * 0.98) sources.push({ type: 'weekly-range', level: weeklyHigh, day: null, date: '' });
