@@ -2423,6 +2423,14 @@ function renderExternalLeadStrip() {
     updateExternalRefreshButton();
 }
 
+function formatSectorScanScope(summary) {
+    const scanned = summary.totalCount || 0, total = summary.industryTotal;
+    if (!Number.isSafeInteger(total) || total <= 0) return `已获取 ${scanned} 个行业（总数未知）`;
+    if (scanned < total) return `已获取 ${scanned} / ${total} 个行业，仅统计已获取部分`;
+    if (scanned !== total || summary.industryComplete === false) return `已获取 ${scanned} 个行业，覆盖范围待核对`;
+    return `已扫描 ${scanned} 个行业`;
+}
+
 function renderSectorTrendOverview() {
     const container = document.getElementById('sectorTrendOverview');
     if (!container) return;
@@ -2450,7 +2458,7 @@ function renderSectorTrendOverview() {
         { label: '上涨趋势', value: summary.uptrendCount || 0, note: '多周期同向且上涨家数扩散', tone: 'is-positive' },
         { label: '刚刚转强', value: summary.turningCount || 0, note: '短中期改善，仍需继续确认', tone: 'is-mixed' },
         { label: '单日异动', value: summary.momentumCount || 0, note: '当日强势，尚未构成趋势', tone: 'is-warning' },
-        { label: '当前最强', value: summary.strongest || '--', note: `行业扫描 ${summary.totalCount || 0} 个${summary.insufficientCount ? `（${summary.insufficientCount}个数据不足）` : ''} · ${sectorTrendState.conceptStatus === 'loading' ? '概念热点加载中' : `概念热点取前 ${summary.conceptCount || 0} 个`}`, tone: 'is-info', textValue: true }
+        { label: summary.industryComplete === true ? '当前最强' : '已扫描行业中最强', value: summary.strongest || '--', note: `${formatSectorScanScope(summary)}${summary.insufficientCount ? `（${summary.insufficientCount}个数据不足）` : ''} · ${sectorTrendState.conceptStatus === 'loading' ? '概念热点加载中' : (summary.conceptCount > 0 ? `已取 ${summary.conceptCount} 个概念热点` : '未取得概念热点')}`, tone: 'is-info', textValue: true }
     ];
     container.innerHTML = items.map(item => `
         <article class="sector-summary-card">
@@ -2477,7 +2485,8 @@ function renderSectorConceptHighlights() {
     if (!container) return;
     const concepts = Array.isArray(sectorTrendState.concepts) ? sectorTrendState.concepts : [];
     if (!concepts.length) {
-        container.innerHTML = `<div class="sector-concept-empty">${sectorTrendState.conceptStatus === 'loading' ? '正在加载概念热点…' : '暂无概念热点数据。'}</div>`;
+        const copy = { loading: '正在加载概念热点…', error: '本轮未取得概念热点数据。' };
+        container.innerHTML = `<div class="sector-concept-empty">${copy[sectorTrendState.conceptStatus] || '暂无概念热点数据。'}</div>`;
         return;
     }
     container.innerHTML = concepts.map((concept, index) => {
@@ -2570,7 +2579,7 @@ function updateExternalRefreshButton() {
     const label = refreshBtn.querySelector('span');
     if (icon) icon.classList.toggle('spin', isLoading);
     const text = isLoading ? (sectorTrendState.phase === 'supplement' ? '补充中' : '正在扫描')
-        : (seconds > 0 ? `${seconds} 秒后可重扫` : '重新扫描');
+        : (seconds > 0 && !retry ? `${seconds} 秒后可重扫` : '重新扫描');
     if (label && label.textContent !== text) label.textContent = text;
 }
 
@@ -2579,7 +2588,7 @@ function getSectorTrendWorkspaceStatus() {
 }
 
 function hasSectorTrendSnapshot() {
-    return !!((sectorTrendState.boards && sectorTrendState.boards.length) || (sectorTrendState.concepts && sectorTrendState.concepts.length));
+    return !!(sectorTrendState.summary.totalCount || (sectorTrendState.boards && sectorTrendState.boards.length) || (sectorTrendState.concepts && sectorTrendState.concepts.length));
 }
 
 function isSectorTrendUnavailable() {
@@ -2600,9 +2609,12 @@ function renderSectorTrendWorkspaceStatus() {
         cached: { label: '缓存结果', tone: 'data-status-info', tooltip: snapshotStatus.error || '公开接口暂不可用，当前显示最近扫描结果' },
         error: { label: '暂不可用', tone: 'data-status-warn', tooltip: snapshotStatus.error || '板块行情暂不可用' }
     };
-    const status = snapshotStatus.key === 'loading' && sectorTrendState.phase === 'supplement'
-        ? { label: '趋势已就绪', tone: 'data-status-info', tooltip: '行业趋势已完成，正在补充概念热点和活跃个股' }
-        : (statusMap[snapshotStatus.key] || statusMap.idle);
+    let status = statusMap[snapshotStatus.key] || statusMap.idle;
+    if (snapshotStatus.key === 'loading' && sectorTrendState.phase === 'supplement') {
+        status = sectorTrendState.summary.industryComplete === false
+            ? { label: '行业未取全', tone: 'data-status-warn', tooltip: '仅统计已获取的行业，正在补充概念热点和活跃个股' }
+            : { label: '趋势已就绪', tone: 'data-status-info', tooltip: '行业趋势已完成，正在补充概念热点和活跃个股' };
+    }
     statusEl.dataset.currentStatusKey = snapshotStatus.key;
     statusEl.classList.remove('data-status-ok', 'data-status-info', 'data-status-warn');
     statusEl.classList.add(status.tone);
@@ -2645,14 +2657,14 @@ function renderSectorTrendSnapshot(section = 'all') {
     renderSectorTrendWorkspaceStatus();
     const metaEl = document.getElementById('sectorTrendMeta');
     if (metaEl) {
-        const prefix = sectorTrendState.status === 'cached' ? '缓存于' : '本轮扫描';
+        const prefix = sectorTrendState.status === 'cached' ? '缓存于' : (sectorTrendState.phase === 'industry' ? '正在更新 · 上次扫描' : '本轮扫描');
         const timestamp = sectorTrendState.fetchedAt ? formatSectorTrendTime(sectorTrendState.fetchedAt, true) : '--';
-        metaEl.textContent = sectorTrendState.boards.length
+        metaEl.textContent = hasSectorTrendSnapshot()
             ? `${prefix} ${timestamp} · ${sectorTrendState.source || '公开板块行情'} · 5/10/60日趋势`
             : (sectorTrendState.status === 'loading'
                 ? '正在扫描板块趋势'
                 : (sectorTrendState.status === 'error' ? '扫描失败 · 暂无可用快照' : '等待首次扫描'));
-        metaEl.title = sectorTrendState.error || metaEl.textContent;
+        metaEl.title = [sectorTrendState.source, sectorTrendState.error].filter(Boolean).join(' · ') || metaEl.textContent;
     }
     updateExternalRefreshButton();
 }

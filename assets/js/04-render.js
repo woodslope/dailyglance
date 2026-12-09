@@ -162,6 +162,15 @@ function renderWaveEnvironmentLabel(decision) {
     return `<div class="conclusion-environment text-dim">个股趋势：<span class="text-main">${escapeHTML(decision.waveContext.regimeLabel || '未知')}</span></div>`;
 }
 
+// 只标记原文中明确写出的破位条件和已展示的防守价；不补写或推算任何条件。
+function renderFocusConditions(text, defenseAnchor = '') {
+    const strong = value => `<strong class="risk-trigger">${escapeHTML(value)}</strong>`;
+    return text.split(/(若(?:再次|继续)?(?:收盘)?(?:跌破|失守)[^，。；！？]*)/u).map((part, index) => {
+        if (index % 2) return strong(part);
+        return defenseAnchor ? part.split(defenseAnchor).map(escapeHTML).join(strong(defenseAnchor)) : escapeHTML(part);
+    }).join('');
+}
+
 function getConclusionTitleHTML(isIndexMode) {
     const titleText = isIndexMode ? '大盘每日结论' : '个股每日结论';
     return `${titleText}<span class="conclusion-strategy-label">（波段）</span>`;
@@ -267,7 +276,10 @@ function updateCrosshairOverlay() {
     if (px < xScale.left || px > xScale.right) { overlay.classList.remove('active'); if (hLine) hLine.classList.remove('active'); return; }
     const isHistorical = isHistoricalVisualState(actData, safeIdx);
 
-    // 竖线
+    // 十字线只覆盖绘图区，留出底部日期与右侧价格刻度。
+    const bottomChart = state.charts.kdj || state.charts.macd || state.charts.vol;
+    const axisHeight = bottomChart?.chartArea && bottomChart.scales.x.options.display ? bottomChart.height - bottomChart.chartArea.bottom : 0;
+    line.style.bottom = `${axisHeight}px`;
     line.style.transform = 'translateX(' + px + 'px)';
     overlay.classList.add('active');
     if (state.isFrozen) overlay.classList.add('frozen');
@@ -279,6 +291,10 @@ function updateCrosshairOverlay() {
     if (hLine && yScale) {
         var py = yScale.getPixelForValue(actData[safeIdx].close);
         if (py >= yScale.top && py <= yScale.bottom) {
+            if (mainChart.chartArea) {
+                hLine.style.left = `${mainChart.chartArea.left}px`;
+                hLine.style.right = `${mainChart.width - mainChart.chartArea.right}px`;
+            }
             hLine.style.transform = 'translateY(' + py + 'px)';
             hLine.classList.add('active');
         } else {
@@ -1010,26 +1026,40 @@ function renderChartViewport(perfTrace, options = {}) {
     const colorDownHex = getCssVar('--down-color') || '#0ecb81';
     const colorBlueHex = getCssVar('--blue') || '#3765ed';
     
-    const getLayout = () => ({ padding: { left: 8, right: 8, top: 10, bottom: 0 } });
-    const getYScale = (isVol = false) => ({
+    const precision = getSecurityPricePrecision(getActiveSecurityTarget() || state.id);
+    const axisFont = { family: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', size: 10 };
+    const getYScale = (kind = 'price') => ({
         position: 'right', 
-        beginAtZero: isVol ? true : undefined,
-        grid: { color: 'rgba(255,255,255,0.04)' }, 
+        beginAtZero: kind === 'volume',
+        grid: { color: 'rgba(255,255,255,0.04)', drawTicks: false },
         ticks: { 
-            color: colorDim, 
-            font: { family: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', size: 10 },
-            padding: 12,
-            callback: isVol ? (v => v >= 100000000 ? (v / 100000000).toFixed(1) + '亿' : (v >= 10000 ? (v / 10000).toFixed(0) + '万' : v)) : undefined
+            color: colorDim, font: axisFont, padding: 12,
+            callback(v) {
+                if (kind === 'volume') return v >= 1e8 ? (v / 1e8).toFixed(1) + '亿' : v >= 1e4 ? Math.round(v / 1e4) + '万' : Math.round(v);
+                return kind === 'price' ? v.toFixed(precision) : Number(v.toFixed(kind === 'macd' ? precision : 1));
+            }
         }, 
-        afterFit: (scale) => { scale.width = 60; } 
+        // 边缘蜡烛半宽最多 10px，四图使用同一侧边距以保留数字和十字线对齐。
+        afterFit: (scale) => { scale.width = 72; }
     });
 
-    const getBaseOptions = () => ({
+    const getXScale = (showDates = false) => ({
+        type: 'category', display: showDates, offset: false, bounds: 'ticks', grid: { display: false, drawTicks: false },
+        ...(showDates ? {
+            border: { display: false },
+            afterBuildTicks(scale) {
+                const last = labels.length - 1;
+                scale.ticks = [...new Set([0, Math.floor(last / 2), last])].map(value => ({ value }));
+            },
+            ticks: { autoSkip: false, align: 'inner', maxRotation: 0, color: colorDim, font: axisFont, padding: 2, callback: value => labels[value] }
+        } : {})
+    });
+    const getBaseOptions = (secondary = false) => ({
         responsive: true, 
         maintainAspectRatio: false, 
         animation: false, 
         normalized: true,
-        layout: getLayout(), 
+        layout: { autoPadding: false, padding: { left: 8, right: 8, top: secondary ? 19 : 10, bottom: 0 } },
         interaction: { mode: 'index', intersect: false },
         ...(shouldRenderCompactMainChartOnly() ? {events:[]} : {}),
         onHover: handleChartHover
@@ -1083,7 +1113,7 @@ function renderChartViewport(perfTrace, options = {}) {
 
     const mainOpts = getBaseOptions();
     mainOpts.plugins = { legend: { display: false }, tooltip: { enabled: false } };
-    mainOpts.scales = { x: { display: false, type: 'category', offset: false, bounds: 'ticks', grid: { offset: false } }, y: getYScale() };
+    mainOpts.scales = { x: getXScale(), y: getYScale() };
     const visiblePriceValues = slice.flatMap(d => [d.low, d.high]).filter(Number.isFinite);
     activeMAs.forEach(n => {
         const values = state.indicators.ma?.[n]?.slice(visibleRange.start, visibleRange.end + 1) || [];
@@ -1130,9 +1160,9 @@ function renderChartViewport(perfTrace, options = {}) {
         return;
     }
     
-    const volOpts = getBaseOptions();
+    const volOpts = getBaseOptions(true);
     volOpts.plugins = { legend: { display: false }, tooltip: { enabled: false } };
-    volOpts.scales = { x: { display: false, type: 'category', offset: false, bounds: 'ticks', grid: { offset: false } }, y: getYScale(true) };
+    volOpts.scales = { x: getXScale(!state.indicators.macd && !state.indicators.kdj), y: getYScale('volume') };
     // 成交量柱子用 plugin 手绘，data 全是 null，Chart.js 看不到实际 vol 值，需手动设 y 轴范围
     const volMax = Math.max(...slice.map(d => d.vol));
     volOpts.scales.y.min = 0;
@@ -1141,9 +1171,9 @@ function renderChartViewport(perfTrace, options = {}) {
     
     if(state.indicators.macd) {
         const md = state.indicators.macd;
-        const macdOpts = getBaseOptions();
+        const macdOpts = getBaseOptions(true);
         macdOpts.plugins = { legend: { display: false }, tooltip: { enabled: false } };
-        macdOpts.scales = { x: { display: false, type: 'category', offset: false, bounds: 'ticks', grid: { offset: false } }, y: getYScale() };
+        macdOpts.scales = { x: getXScale(!state.indicators.kdj), y: getYScale('macd') };
         // 让 y 轴范围同时覆盖 diff/dea 线和 bar 柱子，否则柱子被压缩成1-2像素
         const macdBarArr = md.bar.slice(visibleRange.start, visibleRange.end + 1).filter(v => v != null);
         if (macdBarArr.length) {
@@ -1164,9 +1194,9 @@ function renderChartViewport(perfTrace, options = {}) {
     
     if(state.indicators.kdj) {
         const kd = state.indicators.kdj;
-        const kdjOpts = getBaseOptions();
+        const kdjOpts = getBaseOptions(true);
         kdjOpts.plugins = { legend: { display: false }, tooltip: { enabled: false } };
-        kdjOpts.scales = { x: { display: false, type: 'category', offset: false, bounds: 'ticks', grid: { offset: false } }, y: getYScale() };
+        kdjOpts.scales = { x: getXScale(true), y: getYScale('kdj') };
         uc('kdj', 'kdjChart', { 
             type: 'line', 
             data: { labels, datasets: [ { label: 'K', data: kd.k.slice(visibleRange.start, visibleRange.end + 1), borderColor: '#f8fafc', borderWidth: 1, pointRadius: 0, tension: 0.1 }, { label: 'D', data: kd.d.slice(visibleRange.start, visibleRange.end + 1), borderColor: '#f5a623', borderWidth: 1, pointRadius: 0, tension: 0.1 }, { label: 'J', data: kd.j.slice(visibleRange.start, visibleRange.end + 1), borderColor: '#8b5cf6', borderWidth: 1, pointRadius: 0, tension: 0.1 } ] }, 
@@ -1282,6 +1312,7 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
 
         return `
             <div class="action-panel ${wkClass}">
+                ${renderCompactConclusionContext(idx, full)}
                 <div class="block-title weekly-filter-title">宏观趋势过滤</div>
                 <div class="action-line">
                     <div class="action-name ${wkTextClass}">${wk.direction}</div>
@@ -1372,7 +1403,7 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
                 </div>
                 <div class="decision-reason-row">
                     <span>接下来关注：</span>
-                    <div>${escapeHTML(conclusionCopy(nextFocusText))}${openRiskNote ? ' ' + escapeHTML(openRiskNote) : ''}</div>
+                    <div>${renderFocusConditions(conclusionCopy(nextFocusText), showDefensePill ? visibleDefenseLabel + fmt(visibleDefenseLevel) : '')}${openRiskNote ? ' ' + escapeHTML(openRiskNote) : ''}</div>
                 </div>
             </div>
             <div class="level-line">
@@ -1644,7 +1675,10 @@ function ensureAnalysisPanelVisibleForRealtimeRefresh() {
 function updateNavCapsuleVisuals(safeIdx, totalLen) {
     const btn = document.getElementById('btnResetLatest');
     if (btn) {
-        if (isLatestNavActive(safeIdx, totalLen)) { 
+        const latest = isLatestNavActive(safeIdx, totalLen);
+        const label = latest ? '最新' : '回到最新';
+        if (btn.textContent !== label) btn.textContent = label;
+        if (latest) {
             btn.classList.add('active'); 
             btn.classList.remove('is-history'); 
         } else { 
@@ -1930,17 +1964,20 @@ function generateSidebarBundle(item, prev, safeIdx, rd, openRiskNote) {
         return null;
     })();
     const headerMeta = `${item.date}${headerIdentity ? `<span class="text-dim header-meta-separator">|</span><span class="text-main" title="${escapeHTML(headerIdentity.title)}">${escapeHTML(headerIdentity.visible)}</span>` : ''}`;
+    const weekly = state.period === 'weekly';
+    const prevLabel = weekly ? '上一周' : '上一交易日', nextLabel = weekly ? '下一周' : '下一交易日';
+    const latest = isLatestNavActive(safeIdx, rd.length);
     
     const priceHtml = `
         <div class="terminal-block price-panel">
             <div class="header-meta-row">
                 <div class="price-header-identity mono text-dim">
-                    ${headerMeta}
+                    ${weekly ? '<span class="quote-period">周行情</span>' : ''}${headerMeta}
                 </div>
                 <div class="nav-capsule">
-                    <button type="button" class="btn-sm" onclick="prevDay()" title="上一天 (左方向键)" aria-label="上一交易日">◀</button>
-                    <button type="button" class="btn-sm" onclick="nextDay()" title="下一天 (右方向键)" aria-label="下一交易日">▶</button>
-                    <button class="btn-sm ${isLatestNavActive(safeIdx, rd.length) ? 'active' : 'is-history'}" id="btnResetLatest" onclick="resetLatest()">最新</button>
+                    <button type="button" class="btn-sm" onclick="prevDay()" title="${prevLabel} (左方向键)" aria-label="${prevLabel}">◀</button>
+                    <button type="button" class="btn-sm" onclick="nextDay()" title="${nextLabel} (右方向键)" aria-label="${nextLabel}">▶</button>
+                    <button class="btn-sm ${latest ? 'active' : 'is-history'}" id="btnResetLatest" onclick="resetLatest()">${latest ? '最新' : '回到最新'}</button>
                 </div>
             </div>
             <div class="price-hero-compact">
@@ -1948,13 +1985,13 @@ function generateSidebarBundle(item, prev, safeIdx, rd, openRiskNote) {
                 <div class="price-sub mono ${change.tone}">${change.detail}</div>
             </div>
             ${renderCompactDisclosure('quote', '行情明细', `<div class="data-grid-2x2">
-                <div class="data-box-row"><span class="lbl">今开</span><span class="val mono">${formatPrice(item.open)}</span></div>
-                <div class="data-box-row"><span class="lbl">最高</span><span class="val mono">${formatPrice(item.high)}</span></div>
-                <div class="data-box-row"><span class="lbl">最低</span><span class="val mono">${formatPrice(item.low)}</span></div>
-                <div class="data-box-row"><span class="lbl">成交</span><span class="val mono">${formatUnit(item.vol)}手</span></div>
+                <div class="data-box-row"><span class="lbl">${weekly ? '周开盘' : '今开'}</span><span class="val mono">${formatPrice(item.open)}</span></div>
+                <div class="data-box-row"><span class="lbl">${weekly ? '周最高' : '最高'}</span><span class="val mono">${formatPrice(item.high)}</span></div>
+                <div class="data-box-row"><span class="lbl">${weekly ? '周最低' : '最低'}</span><span class="val mono">${formatPrice(item.low)}</span></div>
+                <div class="data-box-row"><span class="lbl">${weekly ? '周成交量' : '成交'}</span><span class="val mono">${formatUnit(item.vol)}手</span></div>
             </div>
             <div class="amt-row">
-                <span class="lbl">成交额</span><span class="val mono">${formatUnit(item.amt)}</span>
+                <span class="lbl">${weekly ? '周成交额' : '成交额'}</span><span class="val mono">${formatUnit(item.amt)}</span>
             </div>`)}
         </div>
     `;

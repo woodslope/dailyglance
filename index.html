@@ -15,9 +15,9 @@
 <link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="assets/icons/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/icons/favicon.png">
-<script src="assets/vendor/chart.umd.min.js?v=20261209-04"></script>
+<script src="assets/vendor/chart.umd.min.js?v=20261209-05"></script>
 <script>window.Chart || document.write('<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"><\/script>')</script>
-<link rel="stylesheet" href="assets/css/dailyglance.css?v=20261209-04">
+<link rel="stylesheet" href="assets/css/dailyglance.css?v=20261209-05">
 </head>
 <body class="dailyglance-app">
 
@@ -176,15 +176,15 @@
             <div id="watchlistEmptyState" class="workspace-empty" hidden>
                 <div class="workspace-empty-title">添加第一只自选股</div>
                 <div class="workspace-empty-copy">添加后可查看走势、指标和策略信号</div>
-                <button type="button" class="workspace-empty-action" onclick="focusWatchlistSearch()">开始搜索</button>
+                <button type="button" class="workspace-empty-action" onclick="focusWatchlistSearch()">搜索并添加</button>
             </div>
             <div id="crosshairOverlay" class="crosshair-overlay">
                 <div id="crosshairLine" class="crosshair-line"></div>
             </div>
             <div class="main-chart-box"><div id="crosshairHLine" class="crosshair-h-line"></div><div id="freezeBadge" class="freeze-badge" style="display:none;"><span>历史浏览</span><span class="freeze-badge-date mono"></span></div><canvas id="mainChart"></canvas></div>
-            <div class="volume-chart-box"><canvas id="volumeChart"></canvas></div>
-            <div class="macd-chart-box"><canvas id="macdChart"></canvas></div>
-            <div class="kdj-chart-box"><canvas id="kdjChart"></canvas></div>
+            <div class="volume-chart-box"><span class="chart-panel-label" id="volumeLabel">成交量</span><canvas id="volumeChart" role="img" aria-labelledby="volumeLabel"></canvas></div>
+            <div class="macd-chart-box"><span class="chart-panel-label" id="macdLabel">MACD</span><canvas id="macdChart" role="img" aria-labelledby="macdLabel"></canvas></div>
+            <div class="kdj-chart-box"><span class="chart-panel-label" id="kdjLabel">KDJ</span><canvas id="kdjChart" role="img" aria-labelledby="kdjLabel"></canvas></div>
         </div>
         <div id="chartPositionLegend" class="chart-position-legend" hidden title="加/减只标已确认日线；问号表示临时，待历史K线确认。">策略参考：B开仓 · 加/减调仓 · S清仓（非成交）；? 表示临时，待历史K线确认</div>
         <div class="chart-copyright-line">© 2026 LINPO LAB · 仅供研究观察，不构成投资建议</div>
@@ -242,7 +242,7 @@
         <section aria-labelledby="sectorOverviewTitle">
             <div class="external-section-head">
                 <div>
-                    <div class="external-section-kicker">全市场扫描</div>
+                    <div class="external-section-kicker">行业扫描</div>
                     <h2 id="sectorOverviewTitle">当前板块状态</h2>
                 </div>
                 <div id="sectorTrendMeta" class="external-snapshot-meta mono">等待首次扫描</div>
@@ -303,19 +303,19 @@
 </main>
 
 <div id="toastContainer"></div>
-<script src="assets/js/00-strategy-config.js?v=20261209-04"></script>
-<script src="assets/js/01-config-ui.js?v=20261209-04"></script>
-<script src="assets/js/02-data.js?v=20261209-04"></script>
-<script src="assets/js/02-observation-data.js?v=20261209-04"></script>
-<script src="assets/js/03-calculations.js?v=20261209-04"></script>
-<script src="assets/js/03-explain.js?v=20261209-04"></script>
-<script src="assets/js/03-summary.js?v=20261209-04"></script>
-<script src="assets/js/03-wave-regime.js?v=20261209-04"></script>
-<script src="assets/js/03-wave-rejection.js?v=20261209-04"></script>
-<script src="assets/js/03-decision.js?v=20261209-04"></script>
-<script src="assets/js/04-render.js?v=20261209-04"></script>
-<script src="assets/js/05-app.js?v=20261209-04"></script>
-<script src="assets/js/06-settings.js?v=20261209-04"></script>
-<script src="assets/js/07-refresh-controller.js?v=20261209-04"></script>
+<script src="assets/js/00-strategy-config.js?v=20261209-05"></script>
+<script src="assets/js/01-config-ui.js?v=20261209-05"></script>
+<script src="assets/js/02-data.js?v=20261209-05"></script>
+<script src="assets/js/02-observation-data.js?v=20261209-05"></script>
+<script src="assets/js/03-calculations.js?v=20261209-05"></script>
+<script src="assets/js/03-explain.js?v=20261209-05"></script>
+<script src="assets/js/03-summary.js?v=20261209-05"></script>
+<script src="assets/js/03-wave-regime.js?v=20261209-05"></script>
+<script src="assets/js/03-wave-rejection.js?v=20261209-05"></script>
+<script src="assets/js/03-decision.js?v=20261209-05"></script>
+<script src="assets/js/04-render.js?v=20261209-05"></script>
+<script src="assets/js/05-app.js?v=20261209-05"></script>
+<script src="assets/js/06-settings.js?v=20261209-05"></script>
+<script src="assets/js/07-refresh-controller.js?v=20261209-05"></script>
 </body>
 </html>

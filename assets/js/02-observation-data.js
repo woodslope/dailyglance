@@ -596,13 +596,14 @@ function loadSectorTrendCache() {
             ...(Array.isArray(cached?.concepts) ? cached.concepts : []),
             ...cachedBoards.filter(item => item.type === 'concept')
         ].map(item => sanitizeSectorTrendBoard(item, { stale: true })).filter(Boolean).slice(0, 12);
-        if (!boards.length) return sectorTrendState;
+        if (!boards.length && !(cached.summary?.totalCount > 0)) return sectorTrendState;
         sectorTrendState.boards = boards;
         sectorTrendState.concepts = concepts;
         applyIndustryEtfMappings(sectorTrendState.boards);
         sectorTrendState.groups = restoreSectorTrendGroups(boards);
         sectorTrendState.summary = { ...sectorTrendState.summary, ...(cached.summary || {}) };
-        sectorTrendState.source = String(cached.source || '本地缓存');
+        // 旧缓存的来源后缀描述的是扫描目标，不是已经取得的范围。
+        sectorTrendState.source = String(cached.source || '本地缓存').replace('（行业全量 + 概念热点首100）', '');
         sectorTrendState.fetchedAt = Number(cached.fetchedAt) || 0;
         sectorTrendState.lastAttemptAt = Number(cached.lastAttemptAt) || 0;
         sectorTrendState.status = 'cached';
@@ -641,7 +642,9 @@ function notifySectorTrendState(section = 'all') {
 function buildSectorTrendListUrl(type, page = 1) {
     const config = SECTOR_TREND_CONFIG.TYPES[type];
     if (!config) return '';
-    return `https://push2delay.eastmoney.com/api/qt/clist/get?pn=${Math.max(1, page)}&pz=${SECTOR_TREND_CONFIG.LIST_PAGE_SIZE}&po=1&np=1&fltt=2&invt=2&fid=f3&fs=${encodeURIComponent(config.fs)}&fields=${SECTOR_TREND_CONFIG.LIST_FIELDS}`;
+    // 行业全量分页按稳定代码取，避免盘中涨幅排序变化导致跨页漏项。概念仍按涨幅。
+    const sortField = type === 'industry' ? 'f12' : 'f3';
+    return `https://push2delay.eastmoney.com/api/qt/clist/get?pn=${Math.max(1, page)}&pz=${SECTOR_TREND_CONFIG.LIST_PAGE_SIZE}&po=1&np=1&fltt=2&invt=2&fid=${sortField}&fs=${encodeURIComponent(config.fs)}&fields=${SECTOR_TREND_CONFIG.LIST_FIELDS}`;
 }
 
 async function fetchSectorTrendJson(url, options = {}) {
@@ -708,7 +711,7 @@ function createSectorTrendRequestLimiter(concurrency, signal) {
 async function fetchSectorTrendList(type, request = task => task(), options = {}) {
     throwIfObservationAborted(options.signal);
     const firstPage = await request(() => fetchSectorTrendPage(type, 1, options));
-    const total = firstPage.total;
+    const total = Number.isSafeInteger(firstPage.total) && firstPage.total > 0 ? firstPage.total : 0;
     const expectedPages = total > 0
         ? Math.ceil(total / SECTOR_TREND_CONFIG.LIST_PAGE_SIZE)
         : 1;
@@ -720,10 +723,15 @@ async function fetchSectorTrendList(type, request = task => task(), options = {}
         .then(result => ({ page, result }))
         .catch(error => ({ page, error }))));
     const failedPages = pageResults.filter(item => item?.error);
-    const rows = [firstPage.rows, ...pageResults.filter(item => item?.result).map(item => item.result.rows)].flat();
-    const errors = failedPages.map(item => item.error);
+    const pageRows = [firstPage.rows, ...pageResults.filter(item => item?.result).map(item => item.result.rows)].flat();
+    const rows = typeConfig.fullScan ? [...new Map(pageRows.map(row => [row.code, row])).values()] : pageRows;
+    const errors = failedPages.length ? [new Error(`${typeConfig.label}列表第 ${failedPages.map(item => item.page).join('、')} 页未获取`)] : [];
     if (expectedPages > maxPages && typeConfig.fullScan !== false) {
         errors.push(new Error(`${maxPages}页后仍有板块未扫描`));
+    }
+    // HTTP 请求成功也可能收到短页或重叠页；行业数量和趋势统计只计不同代码。
+    if (typeConfig.fullScan && !errors.length && (!total || rows.length !== total || rows.length !== pageRows.length)) {
+        errors.push(new Error('行业列表覆盖范围未能核实'));
     }
     return {
         rows,
@@ -801,15 +809,19 @@ async function refreshSectorTrendSnapshot(options = {}) {
             industry = { rows: [], errors: [error] };
         }
         if (!isCurrent()) return sectorTrendState;
-        const errorText = error => error?.name === 'AbortError' ? '板块请求超时' : (error?.message || '板块请求失败');
-        errors.push(...(industry.errors || []).map(errorText));
+        const errorText = (error, label) => {
+            if (error?.name === 'AbortError') return `${label}请求超时`;
+            if (error?.name === 'TypeError') return `${label}未能获取`;
+            return error?.message || `${label}请求失败`;
+        };
+        errors.push(...(industry.errors || []).map(error => errorText(error, '行业列表')));
         if (!industry.rows.length) {
             sectorTrendState.error = errors.join('；') || '板块行情暂不可用';
-            sectorTrendState.status = sectorTrendState.boards.length ? 'cached' : 'error';
+            sectorTrendState.status = sectorTrendState.summary.totalCount ? 'cached' : 'error';
             sectorTrendState.phase = '';
             sectorTrendState.conceptStatus = 'error';
             sectorTrendState.lastStableStatus = sectorTrendState.status;
-            sectorTrendState.stale = sectorTrendState.boards.length > 0;
+            sectorTrendState.stale = sectorTrendState.summary.totalCount > 0;
             // 行业主结果失败时，概念结果不能伪装成可用行业快照。
             try { controller?.abort(); } catch (error) {}
             saveSectorTrendCache();
@@ -820,9 +832,9 @@ async function refreshSectorTrendSnapshot(options = {}) {
         sectorTrendState.boards = snapshot.boards;
         applyIndustryEtfMappings(sectorTrendState.boards);
         sectorTrendState.groups = snapshot.groups;
-        sectorTrendState.summary = { ...snapshot.summary, conceptCount: 0, conceptTotal: 0 };
+        sectorTrendState.summary = { ...snapshot.summary, industryTotal: industry.total || null, industryComplete: industry.complete, conceptCount: 0, conceptTotal: 0 };
         sectorTrendState.concepts = [];
-        sectorTrendState.source = '东方财富板块行情（行业全量 + 概念热点首100）';
+        sectorTrendState.source = '东方财富板块行情';
         sectorTrendState.fetchedAt = Date.now();
         sectorTrendState.committedGeneration = generation;
         sectorTrendState.phase = 'supplement';
@@ -847,7 +859,7 @@ async function refreshSectorTrendSnapshot(options = {}) {
         });
         const [concepts] = await Promise.all([conceptTask, candidateTask]);
         if (!isCurrent()) return sectorTrendState;
-        errors.push(...(concepts.errors || []).map(errorText));
+        errors.push(...(concepts.errors || []).map(error => errorText(error, '概念热点')));
         if (componentFailures) errors.push(`${componentFailures} 个前排板块暂未补齐活跃个股`);
         sectorTrendState.stale = errors.length > 0;
         sectorTrendState.error = Array.from(new Set(errors)).join('；');
@@ -900,7 +912,7 @@ function cancelExternalObservationTasks(reason = 'lifecycle') {
             // 取消不占用一次成功刷新冷却，返回页面可以继续补齐。
             sectorTrendState.lastAttemptAt = sectorTrendPreviousState?.lastAttemptAt || 0;
         } else {
-            restoreCancelledObservationState(sectorTrendState, (sectorTrendState.boards || []).length > 0, sectorTrendPreviousState);
+            restoreCancelledObservationState(sectorTrendState, sectorTrendState.summary.totalCount > 0, sectorTrendPreviousState);
         }
         sectorTrendState.phase = '';
         if (sectorTrendState.conceptStatus === 'loading') sectorTrendState.conceptStatus = 'error';

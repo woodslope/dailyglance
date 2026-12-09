@@ -11,6 +11,7 @@
 .strategy-build, .strategy-back-link, .strategy-current-badge { padding: var(--space-2) 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); color: var(--text-dim); font-size: var(--text-base); text-decoration: none; white-space: nowrap; }
 .strategy-current-badge { border-color: rgba(95, 131, 255, .4); background: var(--bg-blue-light); color: var(--blue-text); font-weight: 700; }
 .strategy-back-link { color: var(--blue-text); font-weight: 700; }
+.mobile-gate-card .strategy-back-link { display: inline-flex; align-items: center; min-height: 44px; padding-inline: var(--space-4); }
 .strategy-back-link:hover { border-color: var(--blue-action); background: var(--bg-blue-light); }
 .strategy-back-link:focus-visible, .strategy-config-details summary:focus-visible { outline: 2px solid var(--blue-action); outline-offset: 2px; }
 .strategy-overview { display: grid; grid-template-columns: minmax(0, 1.8fr) repeat(3, minmax(130px, .7fr)); gap: 1px; margin: var(--space-5) 0 30px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); overflow: hidden; background: var(--border-color); }
