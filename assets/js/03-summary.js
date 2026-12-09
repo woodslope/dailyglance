@@ -286,6 +286,17 @@ function getStockDecisionSummary(meta, decision) {
                     ? `${wavePositionStage.breakoutDate}突破后，今日${getUserSignalText(wavePositionStage.triggerSignal)}完成首次回踩确认，当前建立${position}%低吸试探仓`
                     : `${buyCauseText}，当前建立${position}%试探仓，等待后续有效确认`)
                 : `${triggerText}，当前${previousPosition === 0 ? '建立' : `从${previousPosition}%提高至`}${position}%${position >= 50 ? '确认' : '试探'}仓`);
+    } else if (facts.kind === 'hold' && position === 30 && waveMA20PullbackObservation.applied && waveMA20PullbackObservation.status === 'extended') {
+        event = 'ma20-pullback-extended';
+        stateLabel = '动能补充观察';
+        reason = `${waveMA20PullbackObservation.triggerDate || '前一交易日'}的MACD死叉后，收盘未再走低，仍守住结构防守位${formatPriceLevel(waveMA20PullbackObservation.defenseLevel)}，再观察一个交易日`;
+    } else if (facts.kind === 'hold' && position === 30 && waveMA20PullbackObservation.status === 'taken_over'
+        && Number.isInteger(waveMA20PullbackObservation.extensionDay)) {
+        event = 'ma20-pullback-extension-confirmed';
+        stateLabel = '补充观察通过';
+        reason = waveMA20PullbackObservation.shortRepairApplied
+            ? `收盘较前一日走高并站回${waveMA20PullbackObservation.shortMovingAveragePeriod}日均线，短线修复得到确认，结束补充观察`
+            : `${waveMA20PullbackObservation.recoveredMovingAverage ? '已站回20日均线' : '出现新的有效回踩确认'}，结束补充观察`;
     } else if (!hasCriticalExit && waveMA20PullbackObservation.applied && position > 0 && !isIncrease) {
         event = ({standalone_l3:'ma20-pullback-standalone-l3',limited_hard_invalidation:'ma20-pullback-limited-hard',breakout_pullback:'ma20-pullback-breakout'})[waveMA20PullbackObservation.defenseType] || 'ma20-pullback-observation';
         stateLabel = waveMA20PullbackObservation.defenseType === 'standalone_l3'
@@ -305,7 +316,7 @@ function getStockDecisionSummary(meta, decision) {
                     : `今日收盘仅小幅低于抬升中的${waveMA20PullbackObservation.movingAveragePeriod}日线，但下影线明显收回、结构防守位未破，当前保留${position}%轻仓观察一日，不加仓也不清仓`));
     } else if (!hasCriticalExit && waveMA20PullbackObservation.status === 'expired' && facts.kind === 'exit') {
         event = 'ma20-pullback-expired';
-        stateLabel = 'MA20观察结束';
+        stateLabel = Number.isInteger(waveMA20PullbackObservation.extensionDay) ? '补充观察结束' : 'MA20观察结束';
         reason = `${getWaveMA20ObservationFailureText(waveMA20PullbackObservation, meta, decision?.exit)}，当前从${previousPosition}%降至${position}%`;
     } else if (!hasCriticalExit && waveExpiryHandoff.applied && position > 0 && !isIncrease) {
         event = waveExpiryHandoff.trendWashout ? 'expiry-handoff-trend-washout' : 'expiry-handoff';
@@ -437,9 +448,7 @@ function getStockDecisionSummary(meta, decision) {
             : (event === 'expiry-b11-takeover-add'
         ? `若出现压力回落、预警或仓位上限收紧，先由确认仓降回30%轻仓。若原有轻仓条件失效、收盘跌破${layerDefenseText}或出现离场信号，再按规则降至0%。`
         : (keepsObservation && waveMA20PullbackObservation.applied
-            ? (waveMA20PullbackObservation.oneDayL3Closure
-                ? `下一交易日需站回20日线，或出现新的有效回踩确认；同时守住防守位${formatPriceLevel(waveMA20PullbackObservation.defenseLevel)}，且没有离场、预警、冷静期或当日信号失效阻断。未通过则降至0%；通过后仍按原仓位规则判断，不自动加仓。`
-                : `下一交易日需重新站回MA20，或出现新的B6/B11确认。若到期仍未满足上述条件，或收盘跌破观察日低点${formatPriceLevel(waveMA20PullbackObservation.triggerLow)}、结构防守位${formatPriceLevel(waveMA20PullbackObservation.defenseLevel)}，或出现离场信号，仓位降至0%。`)
+            ? getWaveMA20ObservationNextFocus(waveMA20PullbackObservation)
             : (keepsObservation && waveExpiryHandoff.applied
                 ? (waveExpiryHandoff.trendWashout
                     ? `洗盘观察最多保留${waveExpiryHandoff.maxTradingDays || 2}个交易日；期间需重新站回MA20或出现新的有效买入信号接管。若MA20转弱、收盘跌破原买点防守位或出现离场信号，仓位降至0%。`

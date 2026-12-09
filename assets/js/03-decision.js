@@ -1,5 +1,5 @@
 // 本地决策语义兼容戳：仅失效派生结果，不同步应用或信号发布版本。
-const WAVE_DECISION_STATE_VERSION = 'wave-decision-v8';
+const WAVE_DECISION_STATE_VERSION = 'wave-decision-v9';
 
 // 决策上下文只暴露当前事实和上一状态；历史读取有明确截止日，不复制整条行情。
 const wavePolicySnapshots = new WeakMap();
@@ -456,21 +456,29 @@ function getWaveMA20PullbackObservationContext(idx, full, meta, prevPos, basePos
             defenseLevel: Number.isFinite(breakoutDefenseLevel) ? breakoutDefenseLevel : null
         };
     }
-    const invalidatedToday = [
+    const invalidationsToday = [
         ...(meta?.invalidatedWindowSignals || []),
         ...(meta?.localBreakWindowSignals || [])
-    ].some(signal => Number(signal?.invalidationDay) === Number(idx));
-    const blocked = meta?.inCooldown
+    ].filter(signal => Number(signal?.invalidationDay) === Number(idx));
+    const invalidatedToday = invalidationsToday.length > 0;
+    const riskBlocked = meta?.inCooldown
         || (meta?.exitSignals || []).length > 0
         || (meta?.warningSignals || []).length > 0
         || !exit
-        || getExitStateCode(exit) !== EXIT_STATE.NONE
-        || invalidatedToday;
+        || getExitStateCode(exit) !== EXIT_STATE.NONE;
+    const blocked = riskBlocked || invalidatedToday;
 
     const observationBelongsToPosition = prevPos > 0 && (previous?.ownerEntryDay == null
         || previous.ownerEntryDay === full?.[idx - 1]?._decision?.waveContext?.lifecycle?.entryDay);
     if (previous?.applied && observationBelongsToPosition) {
-        const defenseLevel = effectiveDefense?.level ?? Number(previous.defenseLevel);
+        const extensionConfig = config.standaloneL3TrialExtension;
+        const inExtension = previous.status === 'extended';
+        const observedDefense = Number(previous.defenseLevel);
+        const ordinaryDefense = effectiveDefense?.level ?? observedDefense;
+        const extensionDefense = Math.max(ordinaryDefense, observedDefense);
+        const hasExtensionDefense = Number.isFinite(effectiveDefense?.level) && effectiveDefense.level > 0
+            && Number.isFinite(observedDefense) && observedDefense > 0 && Number.isFinite(close) && close >= extensionDefense;
+        const defenseLevel = inExtension ? extensionDefense : ordinaryDefense;
         const recoveredMovingAverage = Number.isFinite(close) && Number.isFinite(movingAverage) && close >= movingAverage;
         const eligibleFreshSignals = getWaveEligibleFreshBuySignals(idx, full, meta, strategy);
         const freshTakeoverSignals = (config.takeoverSignals || ['B6', 'B11']).filter(signal => eligibleFreshSignals.includes(signal));
@@ -489,10 +497,27 @@ function getWaveMA20PullbackObservationContext(idx, full, meta, prevPos, basePos
             && freshTakeoverSignals.some(signal => signal === 'B6'
                 ? close >= movingAverage
                 : signal === 'B11' && close > movingAverage);
+        const priorClose = Number(full?.[idx - 1]?.close);
+        const shortMovingAveragePeriod = Number(extensionConfig?.shortMovingAveragePeriod);
+        const extensibleTrial = shortMovingAveragePeriod > 0 && state.mode === 'stock'
+            && previous.oneDayL3Closure === true && previous.defenseType === 'standalone_l3'
+            && previous.sourcePosition === 30 && prevPos === 30 && Number.isInteger(previous.ownerEntryDay);
+        const shortMovingAverage = inExtension ? Number(state.indicators?.ma?.[shortMovingAveragePeriod]?.[idx]) : null;
+        const shortRepair = inExtension && close > priorClose && shortMovingAverage > 0 && close >= shortMovingAverage;
+        const ordinaryRecovery = recoveredMovingAverage || freshTakeoverSignals.length > 0;
         const takeoverPassed = !blocked
             && (previous.oneDayL3Closure || !brokeObservationLow || freshTrendRepair)
             && !brokeDefenseLevel
-            && (recoveredMovingAverage || freshTakeoverSignals.length > 0);
+            && (!inExtension || (extensibleTrial && previous.extensionDay === idx - 1 && hasExtensionDefense))
+            && (ordinaryRecovery || shortRepair);
+        // KDJ软失效可同时存在，但任何价格失效、风控或结构失守都不能获准延长。
+        if (!takeoverPassed && extensibleTrial && previous.status === 'observing' && previous.triggerDay === idx - 1
+            && hasExtensionDefense && !riskBlocked && Number.isFinite(priorClose) && close >= priorClose
+            && invalidationsToday.every(signal => signal.reason === 'kdj-dead-cross')) {
+            return { ...previous, status: 'extended', extensionDay: idx, extensionDate: item.date || '',
+                defenseLevel: extensionDefense, overrideCriticalExit: false, targetPosition: 30,
+                shortMovingAveragePeriod, reason: 'MACD死叉后收盘未再走低、结构防守仍在，仅延长一个交易日观察' };
+        }
         const followUp = {
             ...previous,
             applied: false,
@@ -504,13 +529,15 @@ function getWaveMA20PullbackObservationContext(idx, full, meta, prevPos, basePos
             brokeObservationLow,
             brokeDefenseLevel,
             freshTrendRepair,
+            ...(inExtension && { defenseLevel, shortMovingAverage, shortRepair, shortRepairApplied: takeoverPassed && !ordinaryRecovery }),
             forceExit: !takeoverPassed,
             forceHold: takeoverPassed && (previous?.defenseType ? true : Number(basePosition) <= 0),
             overrideCriticalExit: false,
             targetPosition: requiredPosition
         };
         followUp.reason = takeoverPassed
-            ? `MA${period}回踩观察后重新站回均线，或出现新的B6/B11信号`
+            ? (followUp.shortRepairApplied ? `收盘转强并站回${shortMovingAveragePeriod}日均线，短线修复确认`
+                : `MA${period}回踩观察后重新站回均线，或出现新的B6/B11信号`)
             : getWaveMA20ObservationFailureText(followUp, meta, exit);
         return followUp;
     }
@@ -660,7 +687,7 @@ function getWaveStandaloneL3ObservationContext(idx, full, meta, prevPos, waveCon
         ownerEntryDay: lifecycle?.entryDay ?? null, ownerEntryDate: lifecycle?.entryDate || '',
         movingAveragePeriod: 20, movingAverage: state.indicators?.ma?.[20]?.[idx],
         defenseLevel: defense, defenseSource: effectiveDefense?.source || 'existing-defense',
-        reason: '单独MACD死叉，本日最多保留30%观察；下一交易日须站回20日线或出现新的有效回踩确认，否则离场'
+        reason: '单独MACD死叉，本日最多保留30%观察；下一交易日复核结构防守与修复条件'
     };
 }
 
@@ -1020,7 +1047,8 @@ function evaluateBasePositionRequest(idx, full, prevPos, context) {
         getWaveMA20PullbackObservationContext(idx, full, meta, prevPos, base, exit, risk, policy, waveContext));
     if (waveStandaloneL3Observation) base = prevPos;
     if (waveMA20PullbackObservation.overrideCriticalExit) {
-        exit = createExitState(EXIT_STATE.REDUCE, '完整多头中的单独MACD死叉先作MA20防守观察');
+        exit = createExitState(EXIT_STATE.REDUCE, waveMA20PullbackObservation.oneDayL3Closure
+            ? '单独MACD死叉，结构未破，先按30%观察' : '完整多头中的单独MACD死叉先作MA20防守观察');
     }
     const softSignalGrace = getSoftSignalGraceContext(meta, prevPos, base, exit, idx, policy);
     const localStructureDefense = getLocalStructureDefenseContext(meta, b11StructureDefense, prevPos, exit, policy);
@@ -1603,6 +1631,10 @@ function getWaveLocalDefenseGuard(idx, full, prevPos, lifecycle, defense) {
 // 基础目标可被环境的逐档退出接管，但已生效的风险上限不可被回填。
 function getWaveFinalRiskCap(candidate, meta, signalBreakOnly = false, recognizedEvent = false, localDefenseGuard = null) {
     const caps = [];
+    const observation = candidate?.waveMA20PullbackObservation;
+    if (observation?.status === 'extended' || (observation?.forceHold && Number.isInteger(observation.extensionDay))) {
+        caps.push({ limit: 30, reason: '动能补充观察及结算只保留原30%' });
+    }
     if (localDefenseGuard?.active) caps.push({ limit: localDefenseGuard.limit,
         reason: `均线回踩局部防守位尚未收复，上限${localDefenseGuard.limit}%` });
     if ([EXIT_STATE.REDUCE, EXIT_STATE.DEFENSIVE].includes(getExitStateCode(candidate?.exit))) {
@@ -2107,6 +2139,7 @@ function finalizeWaveDecisionState(idx, full, prevPos, decision, context = null)
             const observation = decision[key];
             if (observation?.applied || observation?.forceHold || observation?.forceExit) {
                 result[key] = { ...observation, applied: false, forceHold: false, targetPosition: 0,
+                    ...(observation.shortRepairApplied && { shortRepairApplied: false }),
                     status: observation.forceExit ? 'expired' : 'closed', endDay: idx, endDate: full?.[idx]?.date || '',
                     reason: observation.forceExit ? observation.reason : (wave.mainEvent || '最终仓位归零，本轮观察结束') };
             }
@@ -2176,7 +2209,8 @@ function isCurrentDecisionGovernanceVersion(decision, options = {}) {
 
 function hasOutdatedWaveDecisionRules(rows) {
     return rows.some(row => row?._decision?.waveContext?.inScope
-        && (row._decision.waveDecisionStateVersion !== WAVE_DECISION_STATE_VERSION
+        && (row._decision.waveGovernanceVersion !== WAVE_GOVERNANCE_VERSION
+            || row._decision.waveDecisionStateVersion !== WAVE_DECISION_STATE_VERSION
             || row._decision.waveRecoveryVersion !== WAVE_RECOVERY_STATE_VERSION));
 }
 
@@ -2602,7 +2636,8 @@ function* updateIndicatorSteps(incrementalIdx = -1, sliceMs = 0, canCommit = nul
     const signalBreakdown = { contextMs: 0, ruleMs: {}, ruleChecks: {}, ruleHits: {} };
     for(let i = shouldFullRebuild ? 0 : rebuildStart; i < full.length; i++) {
         activeCalculationFacts?.cache.clear();
-        if (!isMarketOnlyMutation && full[i]?._signals && full[i]._signalVersion === SIGNAL_VERSION && full[i]._strategy === state.strategy
+        // 中段旧规则会影响后续仓位；即使后段已经盖着新戳，也须沿同一条链重算。
+        if (!outdatedWaveRules && !isMarketOnlyMutation && full[i]?._signals && full[i]._signalVersion === SIGNAL_VERSION && full[i]._strategy === state.strategy
             && full[i]._decision && isCurrentDecisionGovernanceVersion(full[i]._decision)) {
             prevPos = full[i]._decision.position;
             reusedRows += 1;

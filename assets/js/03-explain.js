@@ -667,10 +667,28 @@ function getTodaySignalInvalidations(meta, reason = '') {
     });
 }
 
+function getWaveMA20ObservationNextFocus(observation) {
+    const defense = formatPriceLevel(observation.defenseLevel);
+    if (observation.status === 'extended') {
+        return `只观察到下一交易日：收盘走高并站回${observation.shortMovingAveragePeriod}日线，或站回20日线／出现新的有效回踩，才可续持；同时守住防守位${defense}且无风险阻断。未通过则降至0%，不再延长。`;
+    }
+    if (!observation.oneDayL3Closure) {
+        return `下一交易日需重新站回MA20，或出现新的B6/B11确认。若到期仍未满足上述条件，或收盘跌破观察日低点${formatPriceLevel(observation.triggerLow)}、结构防守位${defense}，或出现离场信号，仓位降至0%。`;
+    }
+    const canExtend = STRATEGY?.waveMA20PullbackObservation?.standaloneL3TrialExtension
+        && observation.sourcePosition === 30 && Number.isInteger(observation.ownerEntryDay);
+    return `下一交易日需站回20日线，或出现新的有效回踩确认；同时守住防守位${defense}，且没有离场、预警、冷静期或当日信号失效阻断。${canExtend
+        ? '未通过但结构未破、收盘未走低且无新增风险或价格失效时，原30%最多再观察一天；否则降至0%。'
+        : '未通过则降至0%；通过后仍按原仓位规则判断，不自动加仓。'}`;
+}
+
 // 只解释观察结果，不重新裁定接管资格；旧缓存同样按事实字段生成原因。
 function getWaveMA20ObservationFailureText(observation, meta, exit) {
     const period = Number(observation?.movingAveragePeriod) || 20;
     const freshSignals = observation?.freshTakeoverSignals || [];
+    const extended = Number.isInteger(observation?.extensionDay);
+    const shortPeriod = Number(observation?.shortMovingAveragePeriod) || 5;
+    const prefix = extended ? '动能补充观察结束' : `${period}日均线回踩观察结束`;
     const currentDay = Number(meta?.currentDay ?? observation?.followUpDay);
     const invalidatedToday = [
         ...(meta?.invalidatedWindowSignals || []),
@@ -697,10 +715,13 @@ function getWaveMA20ObservationFailureText(observation, meta, exit) {
     const recoveryEvidence = [];
     if (observation?.recoveredMovingAverage) recoveryEvidence.push(`已重新站回${period}日均线`);
     if (freshSignals.length) recoveryEvidence.push(`当日出现新的${freshSignals.map(getUserSignalText).join('、')}信号`);
+    if (extended && observation.shortRepair) recoveryEvidence.push(`已收高并站回${shortPeriod}日均线`);
     if (blocker) {
         const recoveryText = recoveryEvidence.length ? `虽${recoveryEvidence.join('，且')}，但` : '';
-        return `${period}日均线回踩观察结束：${recoveryText}${blocker}，未通过接管条件`;
+        return `${prefix}：${recoveryText}${blocker}，未通过接管条件`;
     }
+    if (extended && !recoveryEvidence.length) return `${prefix}：未满足收高且站回${shortPeriod}日均线，也未达到原均线或回踩接管条件`;
+    if (extended) return `${prefix}：未通过防守与接管检查`;
     if (observation?.recoveredMovingAverage === false && Array.isArray(observation?.freshTakeoverSignals) && !freshSignals.length) {
         return `回踩观察后未重新站回${period}日均线，也没有新的回踩确认信号接管`;
     }
@@ -1287,10 +1308,12 @@ function formatStockConclusionPosition(code, ctx) {
         case 'stage-entry-probe': return tierText(30, '试探仓');
         case 'stage-confirmation-increase': return tierText(position >= 50 || waveShortRepair.qualified ? 50 : 30, position >= 50 || waveShortRepair.qualified ? '确认仓' : '试探仓');
         case 'ma20-pullback-standalone-l3': return `本次仅获准保留${position}%单日观察仓，不能维持或恢复高档仓位`;
+        case 'ma20-pullback-extended': return `仅保留已有${position}%试探仓一天，不加仓，不恢复失效积分`;
+        case 'ma20-pullback-extension-confirmed': return `本次只确认原${position}%试探仓继续持有，不是新买点，也不提高仓位`;
         case 'ma20-pullback-limited-hard': return `有限防守观察只保留${position}%原仓位${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不恢复旧积分或增加风险`;
         case 'ma20-pullback-breakout': return `本次仅保留${position}%单日回踩观察仓${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不扩大仓位`;
         case 'ma20-pullback-observation': return `本次只保留${position}%单日观察仓，不按加仓档执行`;
-        case 'ma20-pullback-expired': return `回踩观察已结束，不再保留原观察仓位；${chg()}`;
+        case 'ma20-pullback-expired': return `${Number.isInteger(waveMA20PullbackObservation.extensionDay) ? '补充' : '回踩'}观察已结束，不再保留原观察仓位；${chg()}`;
         case 'expiry-handoff-trend-washout': return `本次获准保留${position}%洗盘观察仓，不恢复到期积分，也不扩大仓位`;
         case 'expiry-handoff': return `本次仅保留${position}%单日防守观察仓，不按新的确认仓执行`;
         case 'expiry-handoff-expired': return `到期防守观察已结束（已观察${getWaveExpiryObservationFailureContext(waveExpiryHandoff, meta, decision?.exit).observedDays}个交易日）；${chg()}`;
