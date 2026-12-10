@@ -1348,7 +1348,8 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
 
     const decision = full[idx]?._decision; 
     if (!decision) return ''; 
-    const noviceSummary = getNoviceDecisionSummary(meta, decision, state.mode);
+    const selectedBar = full[idx];
+    const noviceSummary = getNoviceDecisionSummary(meta, decision, state.mode, selectedBar);
     const facts = noviceSummary.positionFacts;
     const tone = facts.kind === 'exit' ? 'bear' : facts.kind === 'reduce' ? 'warn'
         : facts.isIncrease ? (facts.position <= 30 ? 'info' : 'bull')
@@ -1356,7 +1357,7 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
     const panelClass = `panel-${tone}`;
     const cooldownHtml = meta.inCooldown ? '<div class="cooldown-ribbon">防守冷静期</div>' : '';
     const titleHtml = getConclusionTitleHTML(isIndexMode);
-    const positionLabel = (isIndexMode ? '当前风险仓位' : '策略参考仓位') + (full[idx]?._isLive ? '（临时）' : '');
+    const positionLabel = (isIndexMode ? '当前风险仓位' : '策略参考仓位') + (selectedBar._isLive || selectedBar._isCachedLive ? '（临时）' : '');
     const previousPositionHtml = facts.showPrevious
         ? `<span class="position-change-from">${escapeHTML(`${facts.previousPosition}%`)} → </span>`
         : '';
@@ -1456,6 +1457,7 @@ function safeUpdateSidebar(options = {}) {
             openRiskNote,
             displayMode,
             !!item._isLive,
+            !!item._isCachedLive,
             getDecisionSignature(decision),
             decision?.prevAdv ?? '',
             decision?.marketGate?.type || '',

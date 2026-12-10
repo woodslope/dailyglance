@@ -259,13 +259,21 @@ function formatRatioPercent(value, digits = 1) {
     return Number.isFinite(number) ? `${(Math.abs(number) * 100).toFixed(digits)}%` : '--';
 }
 
-function getWavePressureSourceText(waveRejection) {
+function getWavePressureSourceText(waveRejection, describeHigh = false) {
     const sources = Array.isArray(waveRejection?.pressureSources) ? waveRejection.pressureSources : [];
     const texts = [];
+    const describe = (label, level) => {
+        if (!describeHigh) return label;
+        const high = waveRejection.triggerHigh, low = waveRejection.triggerLow;
+        if (!Number.isFinite(high) || high <= 0) return `对应压力为${label}`;
+        if (high < level) return `接近${label}`;
+        if (high === level || (Number.isFinite(low) && low <= level)) return `触及${label}`;
+        return `位于${label}上方`;
+    };
     const invalidationGroups = new Map();
     for (const source of sources) {
         const level = Number(source?.level);
-        if (!Number.isFinite(level)) continue;
+        if (!Number.isFinite(level) || level <= 0) continue;
         if (source?.type === 'signal_invalidation') {
             const key = level.toFixed(4);
             if (!invalidationGroups.has(key)) invalidationGroups.set(key, { level, signals: [] });
@@ -273,21 +281,21 @@ function getWavePressureSourceText(waveRejection) {
             continue;
         }
         if (source?.type === 'ma' && Number.isFinite(Number(source.period))) {
-            texts.push(`MA${Number(source.period)} ${formatPriceLevel(level)}`);
+            texts.push(describe(`MA${Number(source.period)} ${formatPriceLevel(level)}`, level));
         } else if (source?.type === 'pivot') {
-            texts.push(`${source.date ? `${source.date}的` : '近期'}结构高点${formatPriceLevel(level)}`);
+            texts.push(describe(`${source.date ? `${source.date}的` : '近期'}结构高点${formatPriceLevel(level)}`, level));
         } else if (source?.type === 'signal_low') {
-            texts.push(`${source.date ? `${source.date}的` : ''}买入日低点${formatPriceLevel(level)}`);
+            texts.push(describe(`${source.date ? `${source.date}的` : ''}买入日低点${formatPriceLevel(level)}`, level));
         } else if (source?.type === 'recent_high') {
-            texts.push(`近期高点${formatPriceLevel(level)}`);
+            texts.push(describe(`近期高点${formatPriceLevel(level)}`, level));
         }
     }
     for (const group of invalidationGroups.values()) {
         const names = [...new Set(group.signals)].slice(0, 2);
         const nameText = names.length ? `${names.join('、')}${group.signals.length > names.length ? '等' : ''}` : '买入信号';
-        texts.push(`${nameText}失效位${formatPriceLevel(group.level)}`);
+        texts.push(describe(`${nameText}失效位${formatPriceLevel(group.level)}`, group.level));
     }
-    return [...new Set(texts)].slice(0, 2).join('、') || '对应压力位';
+    return [...new Set(texts)].slice(0, 2).join(describeHigh ? '，' : '、') || (describeHigh ? '处于压力区附近' : '对应压力位');
 }
 
 function getWaveEventEvidenceText(waveRejection) {
@@ -304,14 +312,14 @@ function getWaveEventEvidenceText(waveRejection) {
     const closeText = formatPriceLevel(Number(waveRejection?.triggerClose));
     const entryCloseText = formatPriceLevel(Number(waveRejection?.entryClose));
     const entryLowText = formatPriceLevel(Number(waveRejection?.entrySignalLow));
-    const pressureText = getWavePressureSourceText(waveRejection);
+    const pressureText = getWavePressureSourceText(waveRejection, waveRejection?.eventType !== 'signal_hard_invalidation');
     const upperShadowText = formatRatioPercent(waveRejection?.upperShadowRangeRatio);
     const entryChange = Number(waveRejection?.profitRatio);
     const entryChangeText = Number.isFinite(entryChange)
         ? `较${entryCloseLabel}${entryCloseText}${entryChange >= 0 ? '上涨' : '下跌'}${formatRatioPercent(entryChange)}`
         : '';
     if (waveRejection?.status === 'entry_blocked' || waveRejection?.eventType === 'entry_day_pressure_rejection') {
-        return `${eventDate}高点${highText}触及${pressureText}，收盘${closeText}仍在压力位下方，上影占全天振幅${upperShadowText}`;
+        return `${eventDate}高点${highText}${pressureText}，收盘${closeText}仍在压力位下方，上影占全天振幅${upperShadowText}`;
     }
     if (['fresh_entry_failure', 'fresh_entry_ma20_hold', 'fresh_entry_pressure_hold'].includes(waveRejection?.eventType)) {
         const closeAtLowText = Number(waveRejection?.triggerClose) <= Number(waveRejection?.triggerLow) ? '并收在全天最低' : `，全天最低${lowText}`;
@@ -320,7 +328,7 @@ function getWaveEventEvidenceText(waveRejection) {
                 ? '，第二个交易日首次进入新的压力区'
                 : `，第二个交易日高点较前一日继续提高${formatRatioPercent(waveRejection?.secondDayHighAdvanceRatio)}`)
             : '';
-        return `${eventDate}高点${highText}触及${pressureText}${secondDayAttackText}，随后回落至${closeText}${closeAtLowText}；${entryChangeText}，上影占全天振幅${upperShadowText}`;
+        return `${eventDate}高点${highText}${pressureText}${secondDayAttackText}，随后回落至${closeText}${closeAtLowText}；${entryChangeText}，上影占全天振幅${upperShadowText}`;
     }
     if (waveRejection?.eventType === 'fresh_entry_hard_break') {
         return `${eventDate}收盘跌破${entryLowLabel}${entryLowText}（收盘${closeText}）${entryChangeText ? `，${entryChangeText}` : ''}`;
@@ -343,7 +351,7 @@ function getWaveEventEvidenceText(waveRejection) {
     const volumeText = Number.isFinite(Number(waveRejection?.volumeRatio))
         ? `，成交量为近5日均量${Number(waveRejection.volumeRatio).toFixed(1)}倍`
         : '';
-    return `${eventDate}高点${highText}触及${pressureText}后回落至${closeText}，从日内高点回撤${formatRatioPercent(highPullback)}，上影占全天振幅${upperShadowText}${volumeText}`;
+    return `${eventDate}高点${highText}${pressureText}后回落至${closeText}，从日内高点回撤${formatRatioPercent(highPullback)}，上影占全天振幅${upperShadowText}${volumeText}`;
 }
 
 function getEffectiveWindowBuySignals(meta, strategy = STRATEGY) {
@@ -1013,27 +1021,139 @@ function getIndexInvalidCondition(meta, decision, position, hasWarning) {
     return `只要不跌破${stopGuard}，且不出现强离场信号，当前市场判断继续有效；若触发其一，先降低风险暴露。`;
 }
 
-function getWaveRecoveryBlockText(meta, protection) {
-    if (Number(protection?.finalRejectionDay) === Number(meta?.currentDay) && protection?.finalRejectionReason) return protection.finalRejectionReason;
-    if (meta?.inCooldown) return `${getCooldownProgress(meta).label}，暂不恢复仓位`;
-    if (protection?.blockedByRiskSignal) return '今日仍有量价分歧风险，暂不恢复仓位';
-    if ((meta?.exitSignals || []).length) return '当前离场信号尚未解除，暂不恢复仓位';
-    if ((meta?.warningSignals || []).length) return '当前预警尚未解除，暂不恢复仓位';
-    if (protection?.hardInvalidation) return '今日买入信号发生价格失效，暂不恢复仓位';
-    if (protection?.blockedByPositionCap || protection?.marketAllowsRecovery === false) return '当前仓位上限不允许恢复试探仓';
-    if (protection?.blockedByDecision) return '当前离场或结构风险尚未解除，暂不恢复仓位';
-    if (protection?.status === 'recovery_pending' && protection.recoveryQualificationPassed === false) {
+function getCurrentRiskSignalText(meta) {
+    return [[meta?.exitSignals,'离场信号'],[meta?.warningSignals,'预警']]
+        .filter(([signals]) => signals?.length)
+        .map(([signals,label]) => signals.map(getUserSignalText).join('、') + label).join('、');
+}
+
+function getWaveRecoveryBlockText(meta, protection, includeRecheck = true) {
+    // 待入场时，旧事件可以保留上日的 blocked*；当天重验已通过，不能把它们再报成今天的风险。
+    if (protection?.status === 'recovery_pending' && protection.recoveryQualificationPassed === true) return '';
+    const firstEntry = protection?.eventType === 'entry_day_pressure_rejection';
+    const action = firstEntry ? '暂不建仓' : '暂不恢复仓位';
+    const veto = protection?.finalRejectionDay != null && Number(protection.finalRejectionDay) === Number(meta?.currentDay) ? protection.finalRejectionReason : '';
+    if (veto) return veto; // 最终建仓检查另行否决，不能把解锁前遗留的阻断标志也算在今天。
+    const signals = getCurrentRiskSignalText(meta);
+    const risk = meta?.inCooldown ? getCooldownProgress(meta).label : protection?.blockedByRiskSignal ? '今日仍有量价分歧风险'
+        : signals ? `${signals}尚未解除` : '';
+    if (risk) return `${risk}，${action}`;
+    if (protection?.hardInvalidation) return `今日买入信号发生价格失效，${action}`;
+    if (protection?.blockedByPositionCap || protection?.marketAllowsRecovery === false) return firstEntry ? '当前仓位上限不允许首次建仓' : '当前仓位上限不允许恢复试探仓';
+    if (protection?.blockedByDecision) return `当前离场或结构风险尚未解除，${action}`;
+    if (includeRecheck && protection?.status === 'recovery_pending' && protection.recoveryQualificationPassed === false) {
         return '今日原事件恢复条件未重新满足，昨日解锁不代表今日获准建仓';
     }
     return '';
 }
 
+// 只并列翻译已收复的价位与当天真实阻断，不从收盘价推导恢复许可。
+function getStockRecoveryWaitBlock(meta, p, position) {
+    const blocker = getWaveRecoveryBlockText(meta, p, false);
+    const ref = getWaveRecoveryReference(p), close = meta?.currentClose;
+    if (!blocker || ref.value === null || !Number.isFinite(close) || close <= ref.value) return { blocker };
+    const price = formatPriceLevel(close) === formatPriceLevel(ref.value) ? '未取整的收盘价略高于' : `收盘${formatPriceLevel(close)}已高于`;
+    const wait = p.status === 'locked' && p.lockRemaining > 0 ? `还需等待${p.lockRemaining}个交易日。` : '';
+    const recheck = meta?.inCooldown ? '冷静期满后仍须复核恢复条件' : '下一交易日复核今天未通过的条件';
+    const next = position > 0 ? '风险解除且有可执行的回补目标，才分档回补；否则不加仓。'
+        : `风险、首次建仓资格和防守距离检查都通过，才评估最多${STRATEGY.waveRejectionProtection.recoveryPositionCap}%试探仓；否则继续空仓。`;
+    return { blocker, why:`${price}${ref.text}，但${blocker}`, nextFocus:`${wait}${recheck}。若收盘仍高于参考价，不用等再次上穿；${next}` };
+}
+
+function isStockProfitWait(decision) {
+    const p = decision?.waveRejectionProtection;
+    return p?.eventType === 'mature_profit_rejection' && state.strategy === '波段抄底型' && state.period === 'daily' && state.mode === 'stock'
+        && (p.status === 'locked' || (p.status === 'recovery_pending' && decision.position === 0));
+}
+
+// 只解释所选交易日的止盈后观察；不从价格、均线或积分推导买点。
+function getStockProfitWaitCopy(meta, decision, waitBlock = getStockRecoveryWaitBlock(meta, decision.waveRejectionProtection, decision.position)) {
+    const p = decision.waveRejectionProtection, config = STRATEGY.waveRejectionProtection;
+    const evidence = decision.trendRegime?.evidence || {};
+    const close = meta?.currentClose ?? evidence.close, { ma20, ma20Yesterday } = evidence;
+    const price = value => Number.isFinite(value) && value > 0 ? formatPriceLevel(value) : '';
+    const score = meta?.windowScore ?? decision.windowScore, threshold = STRATEGY.buyThreshold;
+    const qualified = p.status === 'recovery_pending' && p.recoveryQualificationPassed === true;
+    const remaining = p.status === 'locked' ? p.lockRemaining : 0;
+    const age = Number.isInteger(meta?.currentDay) && Number.isInteger(p.triggerDay) ? meta.currentDay - p.triggerDay : null;
+    const canUsePullback = config.pullbackRecovery?.sourcePositions?.includes(p.sourcePosition) && p.sourcePosition > decision.position;
+    const blocker = waitBlock.blocker;
+    const facts = [];
+    if (blocker) facts.push(blocker);
+    if (price(close) && price(ma20)) {
+        const relative = price(close) === price(ma20) ? '贴近' : close < ma20 ? '低于' : '高于';
+        const falling = price(ma20Yesterday) && ma20 < ma20Yesterday;
+        facts.push(`收盘${price(close)}${relative}20日均线${price(ma20)}${falling ? '，均线仍在下行' : ''}`);
+    }
+    if (Number.isFinite(score) && Number.isFinite(threshold)) {
+        facts.push(`买入积分${score}/${threshold}，${score < threshold ? '未达' : '已达'}常规建仓门槛`);
+    }
+    if (!blocker) {
+        if (qualified) facts.push(p.hasFreshPostEventSignal === false ? '价格条件已通过，但止盈后还没有有效的新入场信号' : '价格条件已通过，但尚无可执行的建仓目标');
+        else if (remaining > 0) facts.push('止盈后的观察期尚未结束，旧积分不立即触发回补');
+        else if (canUsePullback && p.freshPullbackSignals?.length === 0) facts.push('今天没有新的回踩确认');
+        else facts.push('止盈后的恢复条件尚未全部满足');
+    }
+    if (decision.prevAdv > 0 && decision.position === 0) facts.push('本次观察仓位已退出');
+    const referenceLevel = p.recoveryCloseLevel ?? p.triggerClose;
+    const reference = `${p.triggerDate || '上次'}止盈${age > 0 ? `（已过${age}个交易日）` : ''}，${price(referenceLevel) || '当时的止盈价'}是原交易的恢复参考${price(referenceLevel) && price(close) && close > referenceLevel ? '，收盘已高于该价也不等于可以买' : '，不是新的买点'}`;
+    const flat = decision.position === 0;
+    const gate = flat ? `通过入场与防守检查后才可试探，首次最多${config.recoveryPositionCap}%；否则继续空仓。`
+        : '风险解除后才可分档回补；若再现离场或预警，不加仓。';
+    let nextFocus;
+    if (waitBlock.nextFocus) {
+        nextFocus = waitBlock.nextFocus;
+    } else if (remaining > 0) {
+        nextFocus = `还需等待${remaining}个交易日再评估，观察期内不提前恢复仓位。`;
+    } else if (qualified) {
+        nextFocus = `原交易的恢复条件每天重验，还需止盈后有效的入场依据。${gate}`;
+    } else {
+        const paths = [];
+        if (canUsePullback) {
+            paths.push(`新的缩量或均线回踩守住不再下行的20日均线，且收盘高于止盈日低点${price(p.triggerLow)}`);
+        }
+        if (flat && p.targetPosition === 0 && config.delayedPullbackRecovery && decision.waveContext?.regime === 'up'
+            && age > 0 && age < STRATEGY.windowDays) {
+            paths.push(`止盈后${STRATEGY.windowDays}个交易日内，上涨中回踩20日线后跨日收阳确认、未再破回踩低点`);
+        }
+        paths.push(`收盘高于止盈参考价，或收盘突破止盈日高点${price(p.triggerHigh)}且止盈后仍有有效新信号`);
+        nextFocus = `${paths.join('；或')}。${gate}`;
+    }
+    return { why: facts.join('；'), blocker, reference, nextFocus };
+}
+
+// 同一事件跨阶段使用同一价位角色；结构恢复价不能用破位日收盘或旧防守位补造。
+function getWaveRecoveryReference(p) {
+    const type = p?.eventType;
+    const label = type === 'structure_hard_break' ? '原结构恢复参考价'
+        : type === 'mature_profit_rejection' ? '止盈恢复参考价'
+        : type === 'signal_hard_invalidation' ? '信号失效位' : type === 'fresh_entry_hard_break' ? '新仓失败恢复参考价'
+        : type === 'entry_day_pressure_rejection' ? '受阻日收盘价' : '风险日收盘';
+    const level = Number(type === 'structure_hard_break' ? p.recoveryCloseLevel : p?.recoveryCloseLevel ?? p?.triggerClose);
+    const value = Number.isFinite(level) && level > 0 ? level : null;
+    return { value, text: label + (value === null ? '' : formatPriceLevel(value)) };
+}
+
+function getWavePriceRecoveryPaths(p) {
+    const day = p.eventType === 'entry_day_pressure_rejection' ? '受阻日' : '风险日';
+    const high = Number(p.triggerHigh);
+    return `收盘严格高于${getWaveRecoveryReference(p).text}，或收盘突破${day}高点${Number.isFinite(high) && high > 0 ? formatPriceLevel(high) : ''}且${day}后仍有有效新信号`;
+}
+
+function getWaveFirstEntryPressureFocus(p) {
+    const wait = p.status === 'entry_blocked' ? '至少先观察一个完整交易日。'
+        : p.status === 'locked' && p.lockRemaining > 0 ? `还需等待${p.lockRemaining}个交易日。` : '';
+    const condition = p.status === 'recovery_pending' && p.recoveryQualificationPassed === true
+        ? '受阻后的价格条件每日重验' : getWavePriceRecoveryPaths(p);
+    return `${wait}${condition}，再评估首次建仓。风险解除且建仓资格与防守距离检查通过后，最多建立30%试探仓；否则继续空仓。`;
+}
+
 function getWaveOriginalRecoveryNextFocus(protection) {
-    const recoveryPrice = Number(protection?.recoveryCloseLevel ?? protection?.triggerClose);
-    const recoveryLevel = Number.isFinite(recoveryPrice) && recoveryPrice > 0 ? formatPriceLevel(recoveryPrice) : '';
-    const levelName = protection?.eventType === 'structure_hard_break' ? '原结构恢复参考价' : '信号失效位';
-    const pricePath = `收复${levelName}${recoveryLevel}后，仍需可执行的有效入场依据`;
-    const pullbackPath = protection?.supportRecoveryRegime
+    if (protection?.eventType === 'fresh_entry_hard_break') {
+        return `原交易恢复：${getWavePriceRecoveryPaths(protection)}。局部锁定解除后还需可执行的入场依据，并通过风险与防守检查，才考虑最多30%试探仓。`;
+    }
+    const pricePath = `收复${getWaveRecoveryReference(protection).text}后，仍需可执行的有效入场依据`;
+    const pullbackPath = protection?.supportRecoveryRegime && ['signal_hard_invalidation','structure_hard_break'].includes(protection.eventType)
         ? '；或新的缩量／均线回踩企稳、站上未下行的20日线且守住风险日低点'
         : '';
     return `原结构恢复需${pricePath}${pullbackPath}。全部风险限制解除并通过建仓检查后，才考虑最多30%试探仓。`;
@@ -1045,7 +1165,7 @@ function getWaveNewEntryNextFocus(protection) {
 }
 
 // 只翻译已有事件恢复口径；不从后续价格或展示文字生成交易资格。
-function getWaveTriggeredRecoveryFocus(protection, position, mode = 'stock') {
+function getWaveTriggeredRecoveryFocus(protection, position) {
     const hardEvent = ['signal_hard_invalidation', 'fresh_entry_hard_break', 'structure_hard_break'].includes(protection?.eventType);
     const freshScoreAllowed = ['fresh_entry_failure', 'fresh_entry_downside_failure'].includes(protection?.eventType)
         && protection?.ma20RejectionExit !== true;
@@ -1063,20 +1183,35 @@ function getWaveTriggeredRecoveryFocus(protection, position, mode = 'stock') {
             recovery += '另可由新的缩量或均线回踩企稳、站上未下行的20日线且守住风险日低点，按既有规则评估恢复。';
         }
     }
-    const text = `本次风险事件刚触发，至少先观察一个完整交易日。${recovery}若再出现离场信号或结构防守失效，${position > 0 ? '继续降仓或离场' : '继续空仓防守'}。`;
-    return mode === 'index'
-        ? text.replace(/买入信号/g, '指数动能信号').replace(/买入积分/g, '指数动能积分').replace(/试探仓/g, '风险观察仓')
-        : text;
+    const confirmedBreak = protection.eventType === 'fresh_entry_hard_break' && Number.isInteger(protection.confirmedDay)
+        && Number.isInteger(protection.triggerDay) && protection.confirmedDay > protection.triggerDay;
+    const timing = confirmedBreak ? '首破观察已经结算，恢复等待期从首次跌破日算，不从今天重新计时。' : '本次风险事件刚触发，至少先观察一个完整交易日。';
+    if (confirmedBreak && STRATEGY.waveRejectionProtection?.strongFreshRecovery?.eventTypes?.includes(protection.eventType) && !protection.newEntry?.inScope) {
+        recovery += '也可按止损后的新信号独立评估新交易，不要求先收复旧价位，仍须通过首次建仓与防守检查。';
+    }
+    return `${timing}${recovery}若再出现离场信号或结构防守失效，${position > 0 ? '继续降仓或离场' : '继续空仓防守'}。`;
+}
+
+// 常规积分与低仓观察是不同入口；只说明还须哪些检查，不在展示层判定资格。
+function getFlatEntryReviewText(mode) {
+    const index = mode === 'index', threshold = STRATEGY.buyThreshold, watch = STRATEGY.watchPosition;
+    const label = index ? '指数动能积分' : '买入积分';
+    const review = index ? '再按指数动能和市场风险限制评估' : '再按入场资格与防守距离评估';
+    const normal = `${label}${Number.isFinite(threshold) ? threshold + '分' : '达标'}是常规门槛`;
+    return watch > 0 ? `${normal}；未达时，符合低仓观察条件也可评估${watch}%${index ? '风险观察仓' : '试探仓'}，仍须通过${index ? '市场风险限制' : '入场与防守检查'}`
+        : `${normal}，${review}，通过后才考虑${index ? '提高风险' : '开仓'}`;
+}
+
+// 指数按「越过风险价位 或 有效新动能」解除局部限制；不使用个股的事件后积分/分组门槛。
+function getIndexUnlockFocus(protection, position) {
+    const level = n => Number.isFinite(n) && n > 0 ? formatPriceLevel(n) : '';
+    const paths = [`收盘严格高于风险日高点${level(protection.triggerHigh)}`, `收盘严格高于恢复参考价${level(protection.recoveryCloseLevel ?? protection.triggerClose)}`, '事件后有仍有效的新指数动能信号'];
+    const timing = protection.status === 'triggered' ? '先观察一个完整交易日。' : '';
+    return `${timing}观察期满且没有量价分歧时，${paths.join('，或')}，才可解除这项保护。仍须有可执行的风险仓位目标；若风险未解除，${position ? '不提高风险仓位' : '维持0%'}。`;
 }
 
 function getStockNextFocus(meta, decision, position, hasWarning) {
-    const threshold = STRATEGY?.buyThreshold ?? '-';
-    const currentScore = Number(meta?.windowScore);
-    const numericThreshold = Number(threshold);
-    const scoreText = threshold === '-' ? '买入积分重新达标' : `买入积分重新达到${threshold}/${threshold}`;
-    const addCondition = Number.isFinite(currentScore) && Number.isFinite(numericThreshold) && currentScore < numericThreshold
-        ? scoreText
-        : '出现新的有效买入信号';
+    const addCondition = '出现新的有效买入信号';
     const warningNames = (meta?.warningSignals || []).slice(0, 2).map(getUserSignalText).join('、');
     const riskConfirmation = warningNames ? `系统确认${warningNames}对应风险降温` : '系统确认风险降温';
     const defense = decision?.b11StructureDefense;
@@ -1086,13 +1221,23 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
     const stopText = stop === '--' ? '防守位' : `防守位${stop}`;
     const waveEntryBlocked = getWaveEntryBlockText(decision);
     const waveStructureExit = getWaveStructureExitFact(decision);
-    if (getExitStateCode(decision?.exit) === EXIT_STATE.STRONG || getExitStateCode(decision?.exit) === EXIT_STATE.HARD) {
-        return `${getStrongExitCooldownText(meta)}；期满且${scoreText}后，才重新考虑买入。若再次出现离场信号或跌破${stopText}，继续空仓。`;
+    const strongExit = [EXIT_STATE.STRONG,EXIT_STATE.HARD].includes(getDecisionExitStateCode(decision));
+    if (strongExit || meta?.inCooldown) {
+        const timing = strongExit ? getStrongExitCooldownText(meta) : getCooldownProgress(meta).label;
+        if (position === 0 && hasUnresolvedWaveFlatExitProtection(waveRejection)) {
+            const focus = waveRejection.status === 'triggered' ? getWaveTriggeredRecoveryFocus(waveRejection, position)
+                : '仍按原清仓事件重新检查恢复条件，未获准前继续空仓。';
+            return `${timing}；冷静期结束不等于解除清仓保护。${focus}`;
+        }
+        return `${timing}；期满再评估。${getFlatEntryReviewText('stock')}。${strongExit ? `若再次出现离场信号或跌破${stopText}` : '若再次出现防守信号'}，继续空仓。`;
     }
-    if (meta?.inCooldown) {
-        const progress = getCooldownProgress(meta);
-        return `${progress.label}；期满、且${scoreText}后，才重新考虑买入。若再次出现防守信号，继续空仓。`;
+    // 当天的局部信号失守等主因优先；后续条件仍属于原止盈事件，不是止损恢复。
+    if (isStockProfitWait(decision)) {
+        const wait = getStockProfitWaitCopy(meta, decision);
+        return [wait.blocker, wait.reference, wait.nextFocus].filter(Boolean).join('。');
     }
+    if (waveRejection?.eventType === 'entry_day_pressure_rejection' && position === 0
+        && ['entry_blocked','locked','recovery_pending'].includes(waveRejection.status)) return getWaveFirstEntryPressureFocus(waveRejection);
     if (waveRejection?.active) {
         // 新触发事件尚未开始完整观察；缺少lockRemaining不能被解释为观察期已结束。
         if (waveRejection.status === 'triggered') {
@@ -1102,11 +1247,9 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
         if (recoveryBlockText) return `${recoveryBlockText}。${getWaveNewEntryNextFocus(waveRejection) || getWaveOriginalRecoveryNextFocus(waveRejection)}`;
         const newEntryFocus = getWaveNewEntryNextFocus(waveRejection);
         if (newEntryFocus) return newEntryFocus;
-        const recoveryCloseLevel = Number(waveRejection.recoveryCloseLevel ?? waveRejection.triggerClose);
         const hardInvalidationProtection = ['signal_hard_invalidation', 'fresh_entry_hard_break', 'structure_hard_break'].includes(waveRejection.eventType);
         const freshScoreRecoveryAllowed = ['fresh_entry_failure', 'fresh_entry_downside_failure'].includes(waveRejection.eventType)
             && waveRejection.ma20RejectionExit !== true;
-        const recoveryLevelText = hardInvalidationProtection ? '信号失效位' : '风险日收盘';
         const lockRemaining = Math.max(0, Number(waveRejection.lockRemaining) || 0);
         if (lockRemaining > 0) {
             const lockAge = Math.max(1, Number(waveRejection.lockAge) || 1);
@@ -1118,7 +1261,7 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
             return `完整观察期已结束；事件后新买入积分达到${minimumScore}分且至少来自${minimumGroups}个独立计分组，风险稳定后可恢复最多30%试探仓；不要求先收复风险日收盘价。`;
         }
         if (hardInvalidationProtection) return getWaveOriginalRecoveryNextFocus(waveRejection);
-        return `收复风险日高点${formatPriceLevel(Number(waveRejection.triggerHigh))}且事件后新的有效买入信号仍然有效，或至少两个交易日后站回${recoveryLevelText}${formatPriceLevel(recoveryCloseLevel)}，才考虑局部恢复；若再出现量价分歧，继续保持当前防守仓位。`;
+        return `${getWavePriceRecoveryPaths(waveRejection)}，才考虑局部恢复；若再出现量价分歧，继续保持当前防守仓位。`;
     }
     if (waveRejection?.status === 'recovery_pending') {
         if (waveRejection.newEntry?.inScope) return getWaveNewEntryNextFocus(waveRejection);
@@ -1156,14 +1299,14 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
         return `守住${effectiveDefense.label}${formatPriceLevel(effectiveDefense.level)}；${upwardCondition}。若收盘跌破该防守位，结构失效离场；其他离场信号与观察失败仍优先。`;
     }
     if (waveStructureExit) {
-        return `当前已跌破${waveStructureExit.label}并完成结构离场；待买入积分重新达到${threshold}/${threshold}、重新形成有效结构后，才考虑建仓。若再次跌破新的结构防守位或出现离场信号，继续空仓。`;
+        return `当前已跌破${waveStructureExit.label}并完成结构离场；重新形成有效结构后再评估建仓。若再次跌破新的结构防守位或出现离场信号，继续空仓。`;
     }
     if (waveEntryBlocked) {
         const nextCondition = getWaveEntryRetryCondition(decision.waveContext);
         return `${nextCondition}后再考虑开仓。若跌破${stopText}或出现离场信号，继续空仓。`;
     }
     if (defense?.hardInvalidated) {
-        return `${scoreText}且重新站回结构防守位后，才考虑买入或加仓；若再次收盘跌破结构防守位或出现离场信号，继续离场观察。`;
+        return `重新站回结构防守位且有有效入场依据后，再评估仓位；若再次收盘跌破结构防守位或出现离场信号，继续离场观察。`;
     }
     if (getB11LocalDefenseDisplayContext(decision)) {
         return `价格回到局部防守位上方、且${addCondition}后，才考虑加仓；若收盘跌破结构防守位或出现离场信号，减仓或离场。`;
@@ -1172,7 +1315,7 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
         return `观察期内价格不跌破防守位、且${addCondition}后，才考虑加仓；若观察期结束仍未改善或跌破防守位，减仓或离场。`;
     }
     if (position === 0) {
-        return `${scoreText}后才考虑开仓；若继续出现防守信号或跌破${stopText}，继续空仓。`;
+        return `${getFlatEntryReviewText('stock')}。若继续出现防守信号或跌破${stopText}，继续空仓。`;
     }
     if (position <= 30) {
         const riskCondition = hasWarning ? riskConfirmation : '系统确认风险保持稳定';
@@ -1188,26 +1331,16 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
 }
 
 function getIndexNextFocus(meta, decision, position, hasWarning, marketGate) {
-    const threshold = STRATEGY?.buyThreshold ?? '-';
-    const currentScore = Number(meta?.windowScore);
-    const numericThreshold = Number(threshold);
-    const scoreText = threshold === '-' ? '指数动能积分重新达标' : `指数动能积分重新达到${threshold}/${threshold}`;
-    const addCondition = Number.isFinite(currentScore) && Number.isFinite(numericThreshold) && currentScore < numericThreshold
-        ? scoreText
-        : '指数出现新的有效动能信号';
     const warningNames = (meta?.warningSignals || []).slice(0, 2).map(getUserSignalText).join('、');
     const riskConfirmation = warningNames ? `系统确认${warningNames}对应的市场风险降温` : '系统确认市场风险降温';
     const stop = formatPriceLevel(decision?.risk?.stop);
     const stopText = stop === '--' ? '指数防守位' : `指数防守位${stop}`;
     if (getExitStateCode(decision?.exit) === EXIT_STATE.STRONG || getExitStateCode(decision?.exit) === EXIT_STATE.HARD) {
-        return `${getStrongExitCooldownText(meta)}；期满且${scoreText}后，才重新考虑提高风险。若再次出现离场信号或跌破${stopText}，继续保持低风险。`;
+        return `${getStrongExitCooldownText(meta)}；期满再评估。${getFlatEntryReviewText('index')}。若再次出现离场信号或跌破${stopText}，继续保持低风险。`;
     }
     if (meta?.inCooldown) {
         const progress = getCooldownProgress(meta);
-        return `${progress.label}；期满、且${scoreText}后，才重新考虑提高风险。若再次出现防守信号，保持低风险。`;
-    }
-    if (decision?.waveRejectionProtection?.active && decision.waveRejectionProtection.status === 'triggered') {
-        return getWaveTriggeredRecoveryFocus(decision.waveRejectionProtection, position, 'index');
+        return `${progress.label}；期满再评估。${getFlatEntryReviewText('index')}。若再次出现防守信号，保持低风险。`;
     }
     if (position >= Math.max(...POSITION_STEPS)) {
         return `当前已是策略最高风险仓位，不再提高；若跌破${stopText}或出现离场信号，降低风险。`;
@@ -1219,10 +1352,10 @@ function getIndexNextFocus(meta, decision, position, hasWarning, marketGate) {
         return `${retry}；${defense}。`;
     }
     if (position === 0) {
-        return `${scoreText}后才考虑提高风险；若继续跌破${stopText}或出现防守信号，保持低风险。`;
+        return `${getFlatEntryReviewText('index')}。若继续跌破${stopText}或出现防守信号，保持低风险。`;
     }
     if (position <= 30) {
-        return `${addCondition}、且重新站回短期趋势后，才考虑提高风险；若跌破${stopText}或出现离场信号，降到0%。`;
+        return `${hasWarning ? `先等${riskConfirmation}；` : ''}在风险限制允许时，出现新的有效指数动能信号，或趋势重新支持更高档位，才考虑提高风险；若跌破${stopText}或出现离场信号，按防守规则降低风险。`;
     }
     if (hasWarning) {
         return `待${riskConfirmation}、且当前指数动能仍有效后，才考虑提高风险；若风险继续升高、跌破${stopText}或出现离场信号，降低风险。`;
@@ -1275,9 +1408,13 @@ function formatStockConclusionPosition(code, ctx) {
         case 'wave-structure-hard-break': return '结构硬止损优先于积分和原持仓档位，策略参考仓位必须归零';
         case 'l10-trend-handoff': return `本次按防守规则保留${position}%，暂不恢复高仓位`;
         case 'rejection-entry-blocked': return '首次建仓被防守条件否决，不执行原计划的30%试探仓，当前为0%';
+        case 'first-entry-wait': return '受阻日的试探仓没有建立，本次也未获准开仓，策略参考仓位维持0%';
+        case 'first-entry-approved': return `受阻后的首次建仓获准，策略参考仓位由0%提高至${position}%`;
+        case 'first-entry-hold': return `首次建仓后仍在低仓观察期，策略参考仓位维持${position}%`;
         case 'rejection-pressure-hold': return `压力防守只允许保留低仓，策略参考仓位封顶${position}%，暂不加仓`;
         case 'rejection-ma20-hold': return `本次按新仓防守上限保留${position}%，暂不加仓`;
-        case 'rejection-signal-local-hold': return `结构位未破，局部防守只保留不超过原仓位的30%试探仓；当前采用${position}%`;
+        case 'rejection-signal-local-hold': return position > 0
+            ? `结构位未破，局部防守只保留不超过原仓位的30%试探仓；当前采用${position}%` : `该局部信号不再支持建仓，${chg()}`;
         case 'rejection-signal-hard-invalidation': return `硬失效防守优先于原基础档位，当前采用${position}%；旧积分不能立即回补`;
         case 'rejection-fresh-entry-hard-break': return `本次新仓硬防守优先于原基础档位，最终采用${position}%`;
         case 'rejection-fresh-entry-downside': return `本次采用新仓防守档${position}%，不按原计划继续扩大仓位`;
@@ -1290,6 +1427,7 @@ function formatStockConclusionPosition(code, ctx) {
                 ? `按利润保护规则降一档，${chg()}` : `利润保护已生效，${chg()}`;
         }
         case 'rejection-locked': return `局部保护尚未解除，当前只获准保留${position}%，旧积分不能直接回补仓位`;
+        case 'recovery-pending': return `本日未获准恢复仓位，${chg()}`;
         case 'rejection-delayed-pullback': return `跨日回踩确认只恢复最多30%试探仓，不按清仓前的仓位回填；当前策略参考仓位为${position}%`;
         case 'rejection-recovering': return waveRejection.reentryRoute === 'new-entry' && previousPosition === 0 && position > 0
                 ? `新交易首次最多30%，按本轮新防守位独立管理风险，当前策略参考仓位为${position}%`
@@ -1299,6 +1437,9 @@ function formatStockConclusionPosition(code, ctx) {
         case 'b6-trend-add': return tierText(50, '确认仓');
         case 'multi-timeframe-probe': return `本次仅开放${position}%底部试探仓，不按确认仓或趋势仓执行`;
         case 'stage-breakout-wait': return '首次建仓资格尚未完整成立，当前为0%，不提前执行试探仓';
+        case 'fresh-break-observation': return position > 0
+            ? `首破后不扩大仓位，${chg()}，保留的部分只作观察`
+            : `首破当天已无获准保留的仓位，${chg()}，不是仍持有观察仓`;
         case 'wave-regime-cap': return `本次实际生效的环境防守上限为${decision.waveContext.appliedRegimeCap.limit}%，最终采用该档，不扩大到更高仓位`;
         case 'peak-reduction': return `波峰防守只下调一档，${chg()}，不是清仓`;
         case 'peak-blocked-add': return `本次加仓未执行，${chg()}，没有减仓`;
