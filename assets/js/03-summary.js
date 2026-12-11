@@ -4,9 +4,9 @@ function getConclusionPositionFacts(decision) {
     const position = decision?.position ?? 0, previousPosition = Number(decision?.prevAdv) || 0;
     const kind = position === previousPosition ? (position ? 'hold' : 'flat')
         : !position ? 'exit' : !previousPosition ? 'entry' : position > previousPosition ? 'increase' : 'reduce';
-    const showPrevious = Number.isFinite(decision?.prevAdv) && previousPosition > 0 && previousPosition <= 100
+    const hasChange = Number.isFinite(decision?.prevAdv) && previousPosition >= 0 && previousPosition <= 100
         && Number.isFinite(position) && position >= 0 && position <= 100 && position !== previousPosition;
-    return { kind, position, previousPosition, showPrevious, isEntry: kind === 'entry',
+    return { kind, position, previousPosition, hasChange, showPrevious: hasChange && previousPosition > 0, isEntry: kind === 'entry',
         isIncrease: kind === 'entry' || kind === 'increase', isReduce: kind === 'reduce' || kind === 'exit' };
 }
 
@@ -471,10 +471,10 @@ function getStockDecisionSummary(meta, decision) {
     // 动作可以是加仓，但最终档位仍可能被上限压低。只引用实际压到最终档的上限。
     const positionEvent = regimeCapActive ? 'wave-regime-cap' : event;
     const positionNote = profitWait && !regimeCapActive
-        ? `止盈后尚未获准${position ? '补仓' : '重新建仓'}，${formatPositionChangeClause(previousPosition, position)}`
+        ? positionResultCopy(`止盈后尚未获准${position ? '补仓' : '重新建仓'}，`, formatPositionChangeClause(previousPosition, position))
         : formatStockConclusionPosition(positionEvent, { decision, meta, position, previousPosition,
             waveRejection, waveShortRepair, waveMA20PullbackObservation, waveExpiryHandoff });
-    const positionWhy = [positionNote || getPlainDisplayText(positionChange.positionExplanation), profitWait?.reference].filter(Boolean).join('。');
+    const positionWhy = [positionNote?.text || getPlainDisplayText(positionChange.positionExplanation), profitWait?.reference].filter(Boolean).join('。');
     const positionWhyCode = positionNote ? positionEvent : 'position-path';
     const lockRemaining = Math.max(0, Number(waveRejection.lockRemaining) || 0);
     const freshScoreRecoveryAllowed = ['fresh_entry_failure', 'fresh_entry_downside_failure'].includes(waveRejection.eventType)
@@ -516,6 +516,7 @@ function getStockDecisionSummary(meta, decision) {
         positionText: `${position}%`,
         why,
         positionWhy,
+        positionActionText: positionNote ? positionNote.actionText : positionChange.finalChangeText,
         positionWhyCode,
         nextFocus,
         reason: why,
@@ -533,14 +534,14 @@ function getEffectiveIndexMarketGate(gate, position, previousPosition) {
     return null;
 }
 
-function getIndexMarketLimitText(gate, position, previousPosition) {
+function getIndexMarketLimitCopy(gate, position, previousPosition) {
     const indexNames = '沪深300、中证500、中证1000';
-    if (gate.type === 'entry-blocked') return `${indexNames}的行情数据还没补齐，本次暂不开仓，维持0%`;
-    if (gate.cap === 0) return `${indexNames}的行情数据还没补齐，本次不加仓，维持${position}%风险仓位`;
+    if (gate.type === 'entry-blocked') return positionResultCopy(`${indexNames}的行情数据还没补齐，本次暂不开仓，维持0%`);
+    if (gate.cap === 0) return positionResultCopy(`${indexNames}的行情数据还没补齐，本次不加仓，维持${position}%风险仓位`);
     const strength = gate.strengthTier === 'independent' ? '当前指数自身走强，但' : '';
     const result = position === previousPosition ? `本次不加仓，维持${position}%风险仓位`
         : previousPosition === 0 ? `本次风险仓位只开到${position}%` : `本次风险仓位只加到${position}%`;
-    return `${strength}${indexNames}中至少两项走弱，${result}`;
+    return positionResultCopy(`${strength}${indexNames}中至少两项走弱，`, result);
 }
 
 // 只解释与最终仓位一致的指数恢复阶段；观察期间若另有真实离场，仍由离场原因解释。
@@ -548,18 +549,18 @@ function getIndexRecoveryCopy(p, facts, marketGate, meta) {
     const { kind, position, previousPosition } = facts;
     const same = kind === 'flat' || kind === 'hold';
     const change = formatPositionChangeClause(previousPosition, position, '风险仓位');
-    const gate = marketGate ? `；${getIndexMarketLimitText(marketGate, position, previousPosition)}` : '';
+    const gate = marketGate ? `；${getIndexMarketLimitCopy(marketGate, position, previousPosition).text}` : '';
     const defense = position > 0 ? '若出现离场信号，降低风险' : '若风险未解除，继续保持0%';
     if (p.status === 'locked' && p.active && same) {
         const why = p.lockRemaining > 0 ? `指数新仓失败后的观察期未满，还需等待${p.lockRemaining}个交易日`
             : p.blockedByRiskSignal ? '当日仍有量价分歧，指数恢复受到阻止' : '指数新仓失败后的保护尚未解除';
-        return { state:'指数恢复观察', why, positionWhy:`保护期间不新增风险，${change}${gate}`, nextFocus:getIndexUnlockFocus(p, position) };
+        return { state:'指数恢复观察', why, positionNote:positionResultCopy(`保护期间不新增风险，${change}${gate}`), nextFocus:getIndexUnlockFocus(p, position) };
     }
     if (p.status === 'recovery_pending' && kind === 'flat') {
         // 保护可以早已解除；当日信号取自所选日，不把旧事件的阻断标志当作今天的。
         const risk = getCurrentRiskSignalText(meta);
         return { state:'指数等待恢复', why:`此前的指数新仓保护已解除，${risk ? `但今日出现${risk}，` : '但今天'}没有可执行的风险仓位目标`,
-            positionWhy:`没有获准恢复的仓位，${change}${gate}`, nextFocus:`${risk ? '先看今日风险是否缓解，' : ''}等有效指数动能形成可执行的风险仓位目标，再评估恢复；${defense}。` };
+            positionNote:positionResultCopy(`没有获准恢复的仓位，${change}${gate}`), nextFocus:`${risk ? '先看今日风险是否缓解，' : ''}等有效指数动能形成可执行的风险仓位目标，再评估恢复；${defense}。` };
     }
     const released = ['released', 'recovery_started'].includes(p.status) && (facts.isIncrease || kind === 'hold');
     const holding = p.status === 'recovery_hold' && kind === 'hold';
@@ -573,7 +574,7 @@ function getIndexRecoveryCopy(p, facts, marketGate, meta) {
         why = `${evidence}，${change}`;
     }
     const wait = p.recoveryHoldRemaining > 0 ? `先按恢复档观察${p.recoveryHoldRemaining}个交易日，` : '';
-    return { state:holding ? '指数低仓观察' : '指数保护解除', why, positionWhy:`本次按恢复档采用${position}%风险仓位${gate}`,
+    return { state:holding ? '指数低仓观察' : '指数保护解除', why, positionNote:positionResultCopy('本次按恢复档', `采用${position}%风险仓位`, gate),
         nextFocus:`${wait}后续提高风险仍需指数动能支持${marketGate ? '、且市场限制允许' : ''}；${defense}。` };
 }
 
@@ -708,12 +709,12 @@ function getIndexDecisionSummary(meta, decision) {
     const why = getPlainDisplayText(reason)
         .replace(/买入积分/g, '指数动能积分')
         .replace(/买入信号/g, '指数动能信号');
-    const indexPositionNote = recovery ? { code:'index-recovery', text:recovery.positionWhy } : expiryObservation
-        ? { code: 'index-expiry-handoff', text: `本次仅保留${position}%风险观察仓，不恢复到期积分或扩大风险暴露` }
+    const indexPositionNote = recovery ? { code:'index-recovery', ...recovery.positionNote } : expiryObservation
+        ? { code: 'index-expiry-handoff', ...positionResultCopy('本次仅', `保留${position}%风险观察仓`, '，不恢复到期积分或扩大风险暴露') }
         : (freshFailure
             ? { code: 'index-fresh-entry-failure',
-                text: `本次按新仓防守上限执行，最终采用${position}%风险仓位，不扩大风险暴露` }
-            : marketGate ? { code: 'index-market-limit', text: getIndexMarketLimitText(marketGate, position, previousPosition) } : null);
+                ...positionResultCopy('本次按新仓防守上限执行，', `最终采用${position}%风险仓位`, '，不扩大风险暴露') }
+            : marketGate ? { code: 'index-market-limit', ...getIndexMarketLimitCopy(marketGate, position, previousPosition) } : null);
     const positionWhy = indexPositionNote
         ? indexPositionNote.text
         : getPlainDisplayText(positionDetails.positionExplanation)
@@ -732,6 +733,7 @@ function getIndexDecisionSummary(meta, decision) {
         positionText: `${position}%`,
         why,
         positionWhy,
+        positionActionText: indexPositionNote ? indexPositionNote.actionText : positionDetails.finalChangeText,
         positionWhyCode,
         nextFocus,
         reason: why,
@@ -752,7 +754,8 @@ function getNoviceDecisionSummary(meta, decision, mode = 'stock', selectedBar = 
     let stateText = getPlainDisplayText(hasBuyQuality ? (decision.bQuality === 'trial' ? '试用确认买点' : '强确认买点') : summary.state);
     let action = getPlainDisplayText(summary.action);
     // 以所选K线为准，不让最新报价的临时状态污染历史，也不改写历史事件的日期或价格。
-    if (selectedBar?._isLive || selectedBar?._isCachedLive) {
+    const provisional = selectedBar?._isLive || selectedBar?._isCachedLive;
+    if (provisional) {
         const source = selectedBar._isCachedLive ? '缓存暂报' : '盘中暂报';
         stateText = `${source} · 待收盘确认`;
         action = `暂估：${action}`;
@@ -774,6 +777,7 @@ function getNoviceDecisionSummary(meta, decision, mode = 'stock', selectedBar = 
         ...summary,
         state: stateText, action,
         why, positionWhy, nextFocus,
+        positionActionText: !provisional && summary.positionFacts.hasChange ? summary.positionActionText : '',
         reason: why,
         positionExplanation: positionWhy,
         invalidCondition: nextFocus

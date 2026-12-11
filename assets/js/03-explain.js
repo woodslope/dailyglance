@@ -645,7 +645,7 @@ function getStockPositionChangeDetails(meta, decision, signalCause, previousPosi
         : (emptyPosition
             ? (isIndex ? '尚无增加风险仓位的依据，保持0%' : '尚无有效开仓依据，保持0%空仓')
             : path.join('；'));
-    return { reason, positionExplanation };
+    return { reason, positionExplanation, finalChangeText };
 }
 
 function getWaveBQualityMetadata(meta, decision, ruleset = WAVE_B_QUALITY_RULESET) {
@@ -1393,72 +1393,76 @@ function isWaveBreakoutPullbackEntry(stage, previousPosition, position) {
         && takeoverSignals.includes(stage.triggerSignal);
 }
 
+// 结论仓位行保留纯文本，并标出其中的实际结果；渲染端不从条件、候选档或百分比猜动作。
+function positionResultCopy(before, actionText = '', after = '') {
+    return { text: before + actionText + after, actionText };
+}
+
 // 只翻译已选中的事件，不再遍历其他信号为仓位说明另选原因。
 function formatStockConclusionPosition(code, ctx) {
     const { decision, meta, position, previousPosition, waveRejection, waveShortRepair,
         waveMA20PullbackObservation, waveExpiryHandoff } = ctx;
     const chg = (label = '策略参考仓位') => formatPositionChangeClause(previousPosition, position, label);
     const tierText = (tier, label) => {
-        if (position >= tier) return `本次采用${position}%${label}档，最终仓位未被更低上限压低`;
+        if (position >= tier) return positionResultCopy('本次', `采用${position}%${label}档`, '，最终仓位未被更低上限压低');
         const cap = [decision?.positionCap, decision?.waveRiskCap, decision?.waveContext?.appliedRegimeCap]
             .find(item => Number.isFinite(item?.limit) && item.limit === position && item.limit < tier);
-        return `${label}候选档为${tier}%；${cap?.reason ? getPlainPositionLimitText(cap.reason) : '仍须服从当前实际仓位限制'}，最终采用${position}%`;
+        return positionResultCopy(`${label}候选档为${tier}%；${cap?.reason ? getPlainPositionLimitText(cap.reason) : '仍须服从当前实际仓位限制'}，`, `最终采用${position}%`);
     };
     switch (code) {
-        case 'wave-structure-hard-break': return '结构硬止损优先于积分和原持仓档位，策略参考仓位必须归零';
-        case 'l10-trend-handoff': return `本次按防守规则保留${position}%，暂不恢复高仓位`;
-        case 'rejection-entry-blocked': return '首次建仓被防守条件否决，不执行原计划的30%试探仓，当前为0%';
-        case 'first-entry-wait': return '受阻日的试探仓没有建立，本次也未获准开仓，策略参考仓位维持0%';
-        case 'first-entry-approved': return `受阻后的首次建仓获准，策略参考仓位由0%提高至${position}%`;
-        case 'first-entry-hold': return `首次建仓后仍在低仓观察期，策略参考仓位维持${position}%`;
-        case 'rejection-pressure-hold': return `压力防守只允许保留低仓，策略参考仓位封顶${position}%，暂不加仓`;
-        case 'rejection-ma20-hold': return `本次按新仓防守上限保留${position}%，暂不加仓`;
+        case 'wave-structure-hard-break':
+        case 'rejection-structure-hard-break': return positionResultCopy('结构硬止损优先于积分和原持仓档位，', '策略参考仓位必须归零');
+        case 'l10-trend-handoff': return positionResultCopy('本次按防守规则', `保留${position}%`, '，暂不恢复高仓位');
+        case 'rejection-entry-blocked': return positionResultCopy('首次建仓被防守条件否决，不执行原计划的30%试探仓，当前为0%');
+        case 'first-entry-wait': return positionResultCopy('受阻日的试探仓没有建立，本次也未获准开仓，策略参考仓位维持0%');
+        case 'first-entry-approved': return positionResultCopy('受阻后的首次建仓获准，策略参考仓位', `由0%提高至${position}%`);
+        case 'first-entry-hold': return positionResultCopy(`首次建仓后仍在低仓观察期，策略参考仓位维持${position}%`);
+        case 'rejection-pressure-hold': return positionResultCopy(`压力防守只允许保留低仓，策略参考仓位封顶${position}%，暂不加仓`);
+        case 'rejection-ma20-hold': return positionResultCopy('本次按新仓防守上限', `保留${position}%`, '，暂不加仓');
         case 'rejection-signal-local-hold': return position > 0
-            ? `结构位未破，局部防守只保留不超过原仓位的30%试探仓；当前采用${position}%` : `该局部信号不再支持建仓，${chg()}`;
-        case 'rejection-signal-hard-invalidation': return `硬失效防守优先于原基础档位，当前采用${position}%；旧积分不能立即回补`;
-        case 'rejection-fresh-entry-hard-break': return `本次新仓硬防守优先于原基础档位，最终采用${position}%`;
-        case 'rejection-fresh-entry-downside': return `本次采用新仓防守档${position}%，不按原计划继续扩大仓位`;
-        case 'rejection-fresh-entry-failure': return `本次采用新仓防守档${position}%，不按原计划继续扩大仓位`;
-        case 'rejection-structure-hard-break': return '结构硬止损优先于积分和原持仓档位，策略参考仓位必须归零';
+            ? positionResultCopy('结构位未破，局部防守只保留不超过原仓位的30%试探仓；', `当前采用${position}%`) : positionResultCopy('该局部信号不再支持建仓，', chg());
+        case 'rejection-signal-hard-invalidation': return positionResultCopy('硬失效防守优先于原基础档位，', `当前采用${position}%`, '；旧积分不能立即回补');
+        case 'rejection-fresh-entry-hard-break': return positionResultCopy('本次新仓硬防守优先于原基础档位，', `最终采用${position}%`);
+        case 'rejection-fresh-entry-downside':
+        case 'rejection-fresh-entry-failure': return positionResultCopy('本次', `采用新仓防守档${position}%`, '，不按原计划继续扩大仓位');
         case 'rejection-triggered': {
-            if (previousPosition === position) return `本次仍在利润保护上限内，${chg()}`;
+            if (previousPosition === position) return positionResultCopy(`本次仍在利润保护上限内，${chg()}`);
             const previousTier = POSITION_STEPS.indexOf(previousPosition);
-            return previousTier > 0 && POSITION_STEPS[previousTier - 1] === position
-                ? `按利润保护规则降一档，${chg()}` : `利润保护已生效，${chg()}`;
+            return positionResultCopy(previousTier > 0 && POSITION_STEPS[previousTier - 1] === position
+                ? '按利润保护规则降一档，' : '利润保护已生效，', chg());
         }
-        case 'rejection-locked': return `局部保护尚未解除，当前只获准保留${position}%，旧积分不能直接回补仓位`;
-        case 'recovery-pending': return `本日未获准恢复仓位，${chg()}`;
-        case 'rejection-delayed-pullback': return `跨日回踩确认只恢复最多30%试探仓，不按清仓前的仓位回填；当前策略参考仓位为${position}%`;
-        case 'rejection-recovering': return waveRejection.reentryRoute === 'new-entry' && previousPosition === 0 && position > 0
-                ? `新交易首次最多30%，按本轮新防守位独立管理风险，当前策略参考仓位为${position}%`
-                : `风险解除后按分步恢复规则执行，当前策略参考仓位为${position}%`;
-        case 'expiry-b11-takeover-add': return `本次沿用${position}%确认仓档，原30%轻仓是后续防守的下一档位`;
-        case 'expiry-b11-takeover-released': return `本次降回${position}%轻仓，保留仍符合观察条件的仓位`;
+        case 'rejection-locked': return positionResultCopy('局部保护尚未解除，当前只获准', `保留${position}%`, '，旧积分不能直接回补仓位');
+        case 'recovery-pending': return positionResultCopy('本日未获准恢复仓位，', chg());
+        case 'rejection-delayed-pullback': return positionResultCopy('跨日回踩确认只恢复最多30%试探仓，不按清仓前的仓位回填；', `当前策略参考仓位为${position}%`);
+        case 'rejection-recovering': return positionResultCopy(waveRejection.reentryRoute === 'new-entry' && previousPosition === 0 && position > 0
+                ? '新交易首次最多30%，按本轮新防守位独立管理风险，' : '风险解除后按分步恢复规则执行，', `当前策略参考仓位为${position}%`);
+        case 'expiry-b11-takeover-add': return positionResultCopy('本次', `沿用${position}%确认仓档`, '，原30%轻仓是后续防守的下一档位');
+        case 'expiry-b11-takeover-released': return positionResultCopy('本次', `降回${position}%轻仓`, '，保留仍符合观察条件的仓位');
         case 'b6-trend-add': return tierText(50, '确认仓');
-        case 'multi-timeframe-probe': return `本次仅开放${position}%底部试探仓，不按确认仓或趋势仓执行`;
-        case 'stage-breakout-wait': return '首次建仓资格尚未完整成立，当前为0%，不提前执行试探仓';
+        case 'multi-timeframe-probe': return positionResultCopy('本次仅', `开放${position}%底部试探仓`, '，不按确认仓或趋势仓执行');
+        case 'stage-breakout-wait': return positionResultCopy('首次建仓资格尚未完整成立，当前为0%，不提前执行试探仓');
         case 'fresh-break-observation': return position > 0
-            ? `首破后不扩大仓位，${chg()}，保留的部分只作观察`
-            : `首破当天已无获准保留的仓位，${chg()}，不是仍持有观察仓`;
-        case 'wave-regime-cap': return `本次实际生效的环境防守上限为${decision.waveContext.appliedRegimeCap.limit}%，最终采用该档，不扩大到更高仓位`;
-        case 'peak-reduction': return `波峰防守只下调一档，${chg()}，不是清仓`;
-        case 'peak-blocked-add': return `本次加仓未执行，${chg()}，没有减仓`;
-        case 'holding-score-baseline': return `本轮沿用原${position}%持仓档位；当前积分只限制新增风险，不要求已有仓位退出`;
+            ? positionResultCopy('首破后不扩大仓位，', chg(), '，保留的部分只作观察')
+            : positionResultCopy('首破当天已无获准保留的仓位，', chg(), '，不是仍持有观察仓');
+        case 'wave-regime-cap': return positionResultCopy(`本次实际生效的环境防守上限为${decision.waveContext.appliedRegimeCap.limit}%，`, '最终采用该档', '，不扩大到更高仓位');
+        case 'peak-reduction': return positionResultCopy('波峰防守只下调一档，', chg(), '，不是清仓');
+        case 'peak-blocked-add': return positionResultCopy(`本次加仓未执行，${chg()}，没有减仓`);
+        case 'holding-score-baseline': return positionResultCopy(`本轮沿用原${position}%持仓档位；当前积分只限制新增风险，不要求已有仓位退出`);
         case 'stage-trend-increase': return tierText(80, '趋势仓');
-        case 'stage-entry-pullback': return `本次只建立${position}%试探仓，不按50%确认仓或80%趋势仓执行`;
+        case 'stage-entry-pullback': return positionResultCopy('本次只', `建立${position}%试探仓`, '，不按50%确认仓或80%趋势仓执行');
         case 'stage-entry-probe': return tierText(30, '试探仓');
         case 'stage-confirmation-increase': return tierText(position >= 50 || waveShortRepair.qualified ? 50 : 30, position >= 50 || waveShortRepair.qualified ? '确认仓' : '试探仓');
-        case 'ma20-pullback-standalone-l3': return `本次仅获准保留${position}%单日观察仓，不能维持或恢复高档仓位`;
-        case 'ma20-pullback-extended': return `仅保留已有${position}%试探仓一天，不加仓，不恢复失效积分`;
-        case 'ma20-pullback-extension-confirmed': return `本次只确认原${position}%试探仓继续持有，不是新买点，也不提高仓位`;
-        case 'ma20-pullback-limited-hard': return `有限防守观察只保留${position}%原仓位${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不恢复旧积分或增加风险`;
-        case 'ma20-pullback-breakout': return `本次仅保留${position}%单日回踩观察仓${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不扩大仓位`;
-        case 'ma20-pullback-observation': return `本次只保留${position}%单日观察仓，不按加仓档执行`;
-        case 'ma20-pullback-expired': return `${Number.isInteger(waveMA20PullbackObservation.extensionDay) ? '补充' : '回踩'}观察已结束，不再保留原观察仓位；${chg()}`;
-        case 'expiry-handoff-trend-washout': return `本次获准保留${position}%洗盘观察仓，不恢复到期积分，也不扩大仓位`;
-        case 'expiry-handoff': return `本次仅保留${position}%单日防守观察仓，不按新的确认仓执行`;
-        case 'expiry-handoff-expired': return `到期防守观察已结束（已观察${getWaveExpiryObservationFailureContext(waveExpiryHandoff, meta, decision?.exit).observedDays}个交易日）；${chg()}`;
-        case 'wave-entry-blocked': return '本次没有获准建立第一笔仓位，策略继续空仓，参考仓位为0%';
-        default: return ''; // 普通动作及背景提示沿用实际仓位路径。
+        case 'ma20-pullback-standalone-l3': return positionResultCopy('本次仅获准', `保留${position}%单日观察仓`, '，不能维持或恢复高档仓位');
+        case 'ma20-pullback-extended': return positionResultCopy(`仅保留已有${position}%试探仓一天，不加仓，不恢复失效积分`);
+        case 'ma20-pullback-extension-confirmed': return positionResultCopy(`本次只确认原${position}%试探仓继续持有，不是新买点，也不提高仓位`);
+        case 'ma20-pullback-limited-hard': return positionResultCopy('有限防守观察只', `保留${position}%原仓位`, `${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不恢复旧积分或增加风险`);
+        case 'ma20-pullback-breakout': return positionResultCopy('本次仅', `保留${position}%单日回踩观察仓`, `${previousPosition > position ? `，原${previousPosition}%不得继续维持` : ''}，不扩大仓位`);
+        case 'ma20-pullback-observation': return positionResultCopy('本次只', `保留${position}%单日观察仓`, '，不按加仓档执行');
+        case 'ma20-pullback-expired': return positionResultCopy(`${Number.isInteger(waveMA20PullbackObservation.extensionDay) ? '补充' : '回踩'}观察已结束，不再保留原观察仓位；`, chg());
+        case 'expiry-handoff-trend-washout': return positionResultCopy('本次获准', `保留${position}%洗盘观察仓`, '，不恢复到期积分，也不扩大仓位');
+        case 'expiry-handoff': return positionResultCopy('本次仅', `保留${position}%单日防守观察仓`, '，不按新的确认仓执行');
+        case 'expiry-handoff-expired': return positionResultCopy(`到期防守观察已结束（已观察${getWaveExpiryObservationFailureContext(waveExpiryHandoff, meta, decision?.exit).observedDays}个交易日）；`, chg());
+        case 'wave-entry-blocked': return positionResultCopy('本次没有获准建立第一笔仓位，策略继续空仓，参考仓位为0%');
+        default: return null; // 普通动作及背景提示沿用实际仓位路径。
     }
 }

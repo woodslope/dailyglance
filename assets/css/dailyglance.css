@@ -281,8 +281,7 @@ body { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Sego
 .decision-reason-row:first-child { padding-top: 0; }
 .decision-reason-row:last-child { padding-bottom: 0; border-bottom: none; }
 .decision-reason-row > span { color: var(--text-main); font-weight: 700; white-space: nowrap; }
-.decision-reason-row > div { display: inline; overflow-wrap: anywhere; }
-.decision-reason-row .risk-trigger { color: var(--text-main); font-weight: 600; }
+.decision-reason-row > div { display: inline; font-weight: 400; overflow-wrap: anywhere; }
 
 .level-line { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); margin-top: var(--space-1); }
 .level-pill { display: flex; flex-direction: row; justify-content: space-between; align-items: center; background: var(--inner-bg); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--border-light); }
@@ -461,8 +460,6 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
 .action-panel .conclusion-state-kicker { color: var(--text-main); }
 .action-panel.panel-bear .conclusion-state-kicker { color: var(--down-color); font-weight: 700; }
 .action-panel.panel-warn .conclusion-state-kicker { color: var(--yellow); font-weight: 700; }
-.action-panel.panel-bear .decision-reason-row:first-child > div,
-.action-panel.panel-warn .decision-reason-row:first-child > div { color: var(--text-main); font-weight: 600; }
 .data-status-pill::after {
     content: attr(data-tooltip);
     position: absolute;

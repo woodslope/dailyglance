@@ -162,13 +162,11 @@ function renderWaveEnvironmentLabel(decision) {
     return `<div class="conclusion-environment text-dim">个股趋势：<span class="text-main">${escapeHTML(decision.waveContext.regimeLabel || '未知')}</span></div>`;
 }
 
-// 只标记原文中明确写出的破位条件和已展示的防守价；不补写或推算任何条件。
-function renderFocusConditions(text, defenseAnchor = '') {
-    const strong = value => `<strong class="risk-trigger">${escapeHTML(value)}</strong>`;
-    return text.split(/(若(?:再次|继续)?(?:收盘)?(?:跌破|失守)[^，。；！？]*)/u).map((part, index) => {
-        if (index % 2) return strong(part);
-        return defenseAnchor ? part.split(defenseAnchor).map(escapeHTML).join(strong(defenseAnchor)) : escapeHTML(part);
-    }).join('');
+function renderPositionResult(text, actionText, colorClass) {
+    const start = actionText ? text.indexOf(actionText) : -1;
+    if (start < 0 || text.indexOf(actionText, start + actionText.length) !== -1) return escapeHTML(text);
+    return escapeHTML(text.slice(0, start)) + `<span class="${colorClass}">${escapeHTML(actionText)}</span>`
+        + escapeHTML(text.slice(start + actionText.length));
 }
 
 function getConclusionTitleHTML(isIndexMode) {
@@ -1355,6 +1353,7 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
         : facts.isIncrease ? (facts.position <= 30 ? 'info' : 'bull')
         : ({'text-bear':'bear','text-warn':'warn','text-info':'info','text-bull':'bull'})[decision.simpleColorClass] || 'neutral';
     const panelClass = `panel-${tone}`;
+    const actionColorClass = tone === 'neutral' ? 'text-dim' : `text-${tone}`;
     const cooldownHtml = meta.inCooldown ? '<div class="cooldown-ribbon">防守冷静期</div>' : '';
     const titleHtml = getConclusionTitleHTML(isIndexMode);
     const positionLabel = (isIndexMode ? '当前风险仓位' : '策略参考仓位') + (selectedBar._isLive || selectedBar._isCachedLive ? '（临时）' : '');
@@ -1386,7 +1385,7 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
                 <div class="kicker conclusion-state-kicker">${escapeHTML(noviceSummary.state)}</div>
             </div>
             <div class="action-line">
-                <div class="action-name ${tone === 'neutral' ? 'text-dim' : `text-${tone}`}">${escapeHTML(noviceSummary.action)}</div>
+                <div class="action-name ${actionColorClass}">${escapeHTML(noviceSummary.action)}</div>
                 <div class="action-cap">
                     <span class="text-dim">${positionLabel}</span>
                     <strong class="mono text-main">${previousPositionHtml}${escapeHTML(noviceSummary.positionText)}</strong>
@@ -1400,11 +1399,11 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
                 </div>
                 <div class="decision-reason-row">
                     <span>${escapeHTML(positionWhyLabel)}：</span>
-                    <div>${escapeHTML(conclusionCopy(positionWhyText))}</div>
+                    <div>${renderPositionResult(conclusionCopy(positionWhyText), noviceSummary.positionActionText, actionColorClass)}</div>
                 </div>
                 <div class="decision-reason-row">
                     <span>接下来关注：</span>
-                    <div>${renderFocusConditions(conclusionCopy(nextFocusText), showDefensePill ? visibleDefenseLabel + fmt(visibleDefenseLevel) : '')}${openRiskNote ? ' ' + escapeHTML(openRiskNote) : ''}</div>
+                    <div>${escapeHTML(conclusionCopy(nextFocusText))}${openRiskNote ? ' ' + escapeHTML(openRiskNote) : ''}</div>
                 </div>
             </div>
             <div class="level-line">
