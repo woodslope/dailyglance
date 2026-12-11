@@ -989,7 +989,8 @@ function findDateIndex(data, date, id = '') {
     const lastDate = data[data.length - 1]?.date || '';
     if (!dateLookupArrayIds.has(data)) dateLookupArrayIds.set(data, ++dateLookupArraySeq);
     const cacheKey = `${id}_${dateLookupArrayIds.get(data)}_${data.length}_${firstDate}_${lastDate}_${date}`;
-    if (dateIndexCache.has(cacheKey)) return dateIndexCache.get(cacheKey);
+    const cache = state.isolatedIndexCaches?.dates || dateIndexCache;
+    if (cache.has(cacheKey)) return cache.get(cacheKey);
     let l = 0, r = data.length - 1, res = -1;
     while (l <= r) {
         let m = (l + r) >> 1;
@@ -997,10 +998,10 @@ function findDateIndex(data, date, id = '') {
         else if (data[m].date < date) { res = m; l = m + 1; }
         else r = m - 1;
     }
-    dateIndexCache.set(cacheKey, res); 
+    cache.set(cacheKey, res);
     // hover/切换日期会产生大量短生命周期 key，限制上限避免长时间盘中运行持续增长。
     const maxEntries = Math.max(128, Number(SYS_CONFIG.RENDER_CACHE_SIZE || 50) * 4);
-    while (dateIndexCache.size > maxEntries) dateIndexCache.delete(dateIndexCache.keys().next().value);
+    while (cache.size > maxEntries) cache.delete(cache.keys().next().value);
     return res;
 }
 
@@ -1247,54 +1248,62 @@ function formatTickFlowHistoryDate(timestamp) {
     return parts.year && parts.month && parts.day ? `${parts.year}-${parts.month}-${parts.day}` : '';
 }
 
-async function fetchTickFlowKline(id) {
-    if (isHistorySourceCircuitOpen('tickflow')) return [];
+async function fetchTickFlowKline(id, observationSignal = null, { unadjusted = false } = {}) {
+    if (!observationSignal && isHistorySourceCircuitOpen('tickflow')) return [];
     const symbol = resolveTickFlowSymbol(id);
     if (!symbol) return [];
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    if (controller) dataTaskRuntime.controllers.add(controller);
+    const cancel = () => controller?.abort();
+    if (observationSignal?.aborted) return [];
+    observationSignal?.addEventListener('abort', cancel, {once:true});
+    if (controller && !observationSignal) dataTaskRuntime.controllers.add(controller);
     const token = createDataTaskToken(true);
     const timer = controller ? setTimeout(() => controller.abort(), SYS_CONFIG.REQ_TIMEOUT) : null;
     try {
-        const url = `${TICKFLOW_HISTORY_URL}?symbol=${encodeURIComponent(symbol)}&period=1d&count=1000&adjust=forward_additive`;
+        const url = `${TICKFLOW_HISTORY_URL}?symbol=${encodeURIComponent(symbol)}&period=1d&count=1000&adjust=${unadjusted ? 'none' : 'forward_additive'}`;
         const response = await fetch(url, {
             method: 'GET',
             cache: 'no-store',
             ...(controller ? { signal: controller.signal } : {})
         });
         if (response.status === 400 || response.status === 404) {
-            recordHistorySourceSuccess('tickflow');
+            if (!observationSignal) recordHistorySourceSuccess('tickflow');
             return [];
         }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const payload = await response.json();
         if (!isDataTaskCurrent(token)) return [];
-        recordHistorySourceSuccess('tickflow');
+        if (!observationSignal) recordHistorySourceSuccess('tickflow');
         const columns = payload?.data;
-        const fields = ['timestamp', 'open', 'high', 'low', 'close', 'volume', 'amount'];
+        // 观察指数缺量时仍可看点位；量列不齐须视为未知，不能移位配给价格。
+        const fields = ['timestamp', 'open', 'high', 'low', 'close'];
+        if (!unadjusted) fields.push('volume','amount');
         if (!columns || fields.some(field => !Array.isArray(columns[field]))) return [];
         const rowCount = Math.min(...fields.map(field => columns[field].length));
-        if (!rowCount) return [];
+        if (!rowCount || (unadjusted && fields.some(f => columns[f].length !== rowCount))) return [];
+        const volume = !unadjusted || (Array.isArray(columns.volume) && columns.volume.length === rowCount) ? columns.volume : null;
+        const amount = !unadjusted || (Array.isArray(columns.amount) && columns.amount.length === rowCount) ? columns.amount : null;
         return normalizeConfirmedHistoryData(Array.from({ length: rowCount }, (_, index) => ({
             date: formatTickFlowHistoryDate(columns.timestamp[index]),
             open: columns.open[index],
             close: columns.close[index],
             high: columns.high[index],
             low: columns.low[index],
-            vol: columns.volume[index],
-            amt: columns.amount[index]
+            vol: volume?.[index],
+            amt: amount?.[index]
         })), id);
     } catch (error) {
-        if (isDataTaskCurrent(token)) recordHistorySourceTransportFailure('tickflow');
+        if (!observationSignal && isDataTaskCurrent(token)) recordHistorySourceTransportFailure('tickflow');
         return [];
     } finally {
         if (timer) clearTimeout(timer);
-        if (controller) dataTaskRuntime.controllers.delete(controller);
+        observationSignal?.removeEventListener('abort',cancel);
+        if (controller && !observationSignal) dataTaskRuntime.controllers.delete(controller);
     }
 }
 
 function requestJsonp({ url, id, charset, timeoutMs = SYS_CONFIG.REQ_TIMEOUT, callback, parse,
-    globals = [], onResponse, onTransportFailure, onCleanup }) {
+    globals = [], onResponse, onTransportFailure, onCleanup, signal }) {
     return new Promise(resolve => {
         const script = document.createElement('script');
         let settled = false, timer = 0;
@@ -1302,6 +1311,7 @@ function requestJsonp({ url, id, charset, timeoutMs = SYS_CONFIG.REQ_TIMEOUT, ca
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            signal?.removeEventListener('abort',cancel);
             _unregisterJsonpCleanup(cancel);
             try { if (transportFailure) onTransportFailure?.(); } catch (error) {}
             try { script.remove(); } catch (error) {}
@@ -1321,6 +1331,8 @@ function requestJsonp({ url, id, charset, timeoutMs = SYS_CONFIG.REQ_TIMEOUT, ca
                 finish(null);
             }
         };
+        if (signal?.aborted) { cancel(); return; }
+        signal?.addEventListener('abort',cancel,{once:true});
         _registerJsonpCleanup(cancel);
         try {
             globals.forEach(name => { delete window[name]; });
@@ -1336,13 +1348,13 @@ function requestJsonp({ url, id, charset, timeoutMs = SYS_CONFIG.REQ_TIMEOUT, ca
     });
 }
 
-function jsonpFetchEastmoneyKline(id) {
-    if (isHistorySourceCircuitOpen('eastmoney')) return Promise.resolve([]);
+function jsonpFetchEastmoneyKline(id, observationSignal = null) {
+    if (!observationSignal && isHistorySourceCircuitOpen('eastmoney')) return Promise.resolve([]);
     const secid = resolveSecid(id), cb = 'em_kline_' + Date.now() + '_' + Math.random().toString(36).slice(2,6);
     const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=1&end=20500101&lmt=1000&cb=${cb}`;
     return requestJsonp({ url, id:cb, callback:cb, globals:[cb], timeoutMs:8000,
-        onResponse:() => recordHistorySourceSuccess('eastmoney'),
-        onTransportFailure:() => recordHistorySourceTransportFailure('eastmoney'),
+        signal:observationSignal, onResponse:() => !observationSignal && recordHistorySourceSuccess('eastmoney'),
+        onTransportFailure:() => !observationSignal && recordHistorySourceTransportFailure('eastmoney'),
         parse:payload => {
             const rows = payload?.data?.klines;
             if (!Array.isArray(rows)) return [];
@@ -1355,17 +1367,18 @@ function jsonpFetchEastmoneyKline(id) {
 }
 
 let tencentKlineRequestSeq = 0;
-function jsonpFetchTencentKline(id) {
-    if (isHistorySourceCircuitOpen('tencent')) return Promise.resolve([]);
+function jsonpFetchTencentKline(id, observationSignal = null, { unadjusted = false } = {}) {
+    if (!observationSignal && isHistorySourceCircuitOpen('tencent')) return Promise.resolve([]);
     const symbol = resolveTencentSymbol(id), cb = 'tx_kline_' + Date.now() + '_' + (++tencentKlineRequestSeq);
-    const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${symbol},day,,,1000,qfq&_var=${cb}`;
+    const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${symbol},day,,,1000,${unadjusted ? '' : 'qfq'}&_var=${cb}`;
     return requestJsonp({ url, id:cb, globals:[cb], timeoutMs:5000,
-        onResponse:() => recordHistorySourceSuccess('tencent'),
-        onTransportFailure:() => recordHistorySourceTransportFailure('tencent'),
+        signal:observationSignal, onResponse:() => !observationSignal && recordHistorySourceSuccess('tencent'),
+        onTransportFailure:() => !observationSignal && recordHistorySourceTransportFailure('tencent'),
         parse:() => {
             const payload = window[cb];
             if (payload?.code !== 0) return [];
-            const rows = payload.data?.[symbol]?.qfqday || payload.data?.[symbol]?.day;
+            const history = payload.data?.[symbol];
+            const rows = unadjusted ? history?.day : (history?.qfqday || history?.day);
             if (!Array.isArray(rows)) return [];
             return normalizeConfirmedHistoryData(rows.filter(Array.isArray).map(p => ({
                 date:p[0], open:p[1], close:p[2], high:p[3], low:p[4], vol:p[5], amt:p.length > 6 ? p[6] : 0
@@ -2166,7 +2179,7 @@ async function clearAllCache() {
             dataTaskRuntime.generation = generation;
             clearSessionDataAfterReset();
             for (const key of [SYS_CONFIG.LIVE_OVERLAY_CACHE_KEY,'dg_live_overlay_cache_v2',SECTOR_TREND_CONFIG.CACHE_KEY,
-                SECTOR_TREND_CONFIG.CLOSES_KEY,EXTERNAL_LEAD_STRIP_CONFIG.CACHE_KEY,...SECTOR_TREND_CONFIG.LEGACY_CACHE_KEYS,'quant_strategy','quant_strategy_generation']) {
+                SECTOR_TREND_CONFIG.CLOSES_KEY,SECTOR_CLOSE_KEY,'dg_sector_sample_close_v1',EXTERNAL_LEAD_STRIP_CONFIG.CACHE_KEY,...SECTOR_TREND_CONFIG.LEGACY_CACHE_KEYS,'quant_strategy','quant_strategy_generation']) {
                 try { localStorage.removeItem(key); } catch (error) {}
             }
             try { localStorage.setItem(DATA_RESET_NOTIFICATION_KEY,JSON.stringify({generation,owner:PAGE_SESSION_ID,at:Date.now()})); } catch (error) {}

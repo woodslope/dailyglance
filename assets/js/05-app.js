@@ -2373,6 +2373,13 @@ function renderExternalLeadStrip() {
     loadExternalLeadStripCache();
     const container = document.getElementById('externalLeadStrip');
     if (!container) return;
+    const strip = container.closest?.('section');
+    if (strip) {
+        const now = getBJDate();
+        const preOpen = isTradingDay(formatBJDate(now)) && now.getHours() * 60 + now.getMinutes() < 9 * 60 + 30;
+        const next = document.getElementById(preOpen ? 'sectorLeadersTitle' : 'sectorConceptTitle')?.closest('section');
+        if (next && strip.nextElementSibling !== next) next.before(strip);
+    }
     const themes = externalLeadStripState.themes.length
         ? externalLeadStripState.themes
         : buildExternalLeadStripThemes(externalLeadStripState.items || {});
@@ -2423,6 +2430,42 @@ function renderExternalLeadStrip() {
     updateExternalRefreshButton();
 }
 
+function getSectorTrendLead(summary, groups) {
+    if (!(summary.totalCount > (summary.insufficientCount || 0))) return '没有足够的行业数据，暂不能判断上涨趋势。';
+    const n = summary.uptrendCount;
+    if (n > 0) {
+        const names = groups.uptrend.slice(0, 2).map(b => b.name);
+        const subject = names.length ? names.join('、') + (n > names.length ? `等 ${n} 个行业` : '') : `${n} 个行业`;
+        return `${subject}符合上涨趋势条件。`;
+    }
+    const watch = groups.turning[0], spike = groups.momentum[0];
+    const context = watch ? `；${watch.name}处于转强观察，尚需确认` : spike ? `；${spike.name}当日涨幅突出，但还不算趋势` : '';
+    return `已判定的行业中未见上涨趋势${context}。`;
+}
+
+function formatSectorMove({ name, from, to }) {
+    if (to === 'neutral') return `${name}退出${SECTOR_GROUP_NAMES[from]}，本轮未入三组`;
+    if (from === 'neutral') return `${name}新进入${SECTOR_GROUP_NAMES[to]}`;
+    return `${name}从${SECTOR_GROUP_NAMES[from]}转入${SECTOR_GROUP_NAMES[to]}`;
+}
+
+function renderSectorKeyChanges(comparison) {
+    if (!comparison?.comparable) return ''; // 无对照原因在概览下方说明。
+    const moves = comparison.moves;
+    if (!moves.length) return '<p class="sector-key-changes"><strong>对比变化</strong>可对照行业的分类均未改变。</p>';
+    // 优先各选一例进入、退出上涨趋势，避免同方向变化占满摘要。
+    const chosen = new Set();
+    const enter = moves.find(m => m.from === 'turning' && m.to === 'uptrend') || moves.find(m => m.to === 'uptrend');
+    const exit = moves.find(m => m.from === 'uptrend');
+    if (enter) chosen.add(enter);
+    if (exit) chosen.add(exit);
+    for (const m of moves) { if (chosen.size === 2) break; chosen.add(m); }
+    const rest = moves.filter(m => !chosen.has(m));
+    const text = m => escapeHTML(formatSectorMove(m));
+    return `<p class="sector-key-changes"><strong>对比变化</strong>${[...chosen].map(text).join('；')}。</p>` + (rest.length
+        ? `<details class="sector-other-moves"><summary>其余 ${rest.length} 项变化</summary><ul>${rest.map(m => `<li>${text(m)}</li>`).join('')}</ul></details>` : '');
+}
+
 function formatSectorScanScope(summary) {
     const scanned = summary.totalCount || 0, total = summary.industryTotal;
     if (!Number.isSafeInteger(total) || total <= 0) return `已获取 ${scanned} 个行业（总数未知）`;
@@ -2449,24 +2492,18 @@ function renderSectorTrendOverview() {
             <div class="sector-workspace-state" role="status">
                 <div class="sector-workspace-state-kicker">正在准备行情</div>
                 <h3>${sectorTrendState.status === 'loading' ? '正在扫描板块趋势' : '等待首次扫描'}</h3>
-                <p>扫描完成后会显示上涨趋势、刚刚转强和单日异动。</p>
+                <p>扫描完成后会显示上涨趋势、转强观察和单日异动。</p>
             </div>`;
         return;
     }
     const summary = sectorTrendState.summary || {};
-    const items = [
-        { label: '上涨趋势', value: summary.uptrendCount || 0, note: '多周期同向且上涨家数扩散', tone: 'is-positive' },
-        { label: '刚刚转强', value: summary.turningCount || 0, note: '短中期改善，仍需继续确认', tone: 'is-mixed' },
-        { label: '单日异动', value: summary.momentumCount || 0, note: '当日强势，尚未构成趋势', tone: 'is-warning' },
-        { label: summary.industryComplete === true ? '当前最强' : '已扫描行业中最强', value: summary.strongest || '--', note: `${formatSectorScanScope(summary)}${summary.insufficientCount ? `（${summary.insufficientCount}个数据不足）` : ''} · ${sectorTrendState.conceptStatus === 'loading' ? '概念热点加载中' : (summary.conceptCount > 0 ? `已取 ${summary.conceptCount} 个概念热点` : '未取得概念热点')}`, tone: 'is-info', textValue: true }
-    ];
-    container.innerHTML = items.map(item => `
-        <article class="sector-summary-card">
-            <div class="sector-summary-label"><span class="sector-summary-dot ${item.tone}" aria-hidden="true"></span>${escapeHTML(item.label)}</div>
-            <div class="sector-summary-value ${item.textValue ? '' : 'mono'}">${escapeHTML(String(item.value))}${item.textValue ? '' : '<span>个</span>'}</div>
-            <div class="sector-summary-note">${escapeHTML(item.note)}</div>
-        </article>
-    `).join('');
+    const scanned = summary.totalCount || 0, missing = summary.insufficientCount || 0;
+    const counts = scanned > missing ? ` · 转强观察 ${summary.turningCount || 0} 个 · 单日异动 ${summary.momentumCount || 0} 个` : '';
+    container.innerHTML = `<article class="sector-brief">
+        <h3>${escapeHTML(getSectorTrendLead(summary, sectorTrendState.groups))}</h3>
+        ${sectorTrendState.status === 'cached' ? '' : renderSectorKeyChanges(sectorTrendState.comparison)}
+        <p class="sector-brief-counts">${escapeHTML(formatSectorScanScope(summary))}${missing ? ` · ${missing} 个数据不足` : ''}${counts}</p>
+    </article>`;
 }
 
 function renderSectorTrendCandidates(board) {
@@ -2509,13 +2546,120 @@ function renderSectorConceptHighlights() {
     }).join('');
 }
 
-function renderSectorTrendCards(targetId, boards, emptyCopy) {
-    const container = document.getElementById(targetId);
-    if (!container) return;
-    if (!boards?.length) {
-        container.innerHTML = `<div class="sector-trend-empty">${escapeHTML(emptyCopy)}</div>`;
+// 单个行业按需预览：悬停短暂停留才请求，点击（含键盘）固定；同一时刻只保留一个请求。
+const sectorPreview = { timer: 0, anchor: null, pinned: false, controller: null };
+
+function closeSectorHistoryPreview() {
+    clearTimeout(sectorPreview.timer);
+    if (sectorPreview.anchor) {
+        sectorPreview.anchor.querySelector('button').setAttribute('aria-expanded', 'false');
+        sectorPreview.anchor.querySelector('.sector-history-panel').hidden = true;
+    }
+    sectorPreview.controller?.abort();
+    Object.assign(sectorPreview, { timer: 0, anchor: null, pinned: false, controller: null });
+}
+
+function sectorHistoryPointer(anchor, entering) {
+    clearTimeout(sectorPreview.timer);
+    if (sectorPreview.pinned) return;
+    if (entering) {
+        if (sectorPreview.anchor && sectorPreview.anchor !== anchor) closeSectorHistoryPreview();
+        sectorPreview.timer = setTimeout(() => openSectorHistoryPreview(anchor, false), 220);
+    }
+    else if (sectorPreview.anchor === anchor) sectorPreview.timer = setTimeout(closeSectorHistoryPreview, 140);
+}
+
+function sectorHistoryChart(rows) {
+    const values = rows.map(row => row.close), first = rows[0], last = rows.at(-1);
+    const min = Math.min(...values), max = Math.max(...values);
+    const points = values.map((v, i) => `${(3 + i * 274 / (values.length - 1)).toFixed(1)},${(max === min ? 39 : 74 - 70 * (v - min) / (max - min)).toFixed(1)}`).join(' ');
+    const change = formatSectorTrendSigned((last.close / first.close - 1) * 100, 2, '%');
+    return `<div class="sector-history-value"><strong class="mono">${last.close.toFixed(2)}</strong> 收盘点位 · 区间 ${change}</div>
+        <svg viewBox="0 0 280 78" role="img" aria-label="收盘走势：区间最低 ${min.toFixed(2)}，最高 ${max.toFixed(2)}"><path d="M3 4H277 M3 39H277 M3 74H277"/><polyline points="${points}"/></svg>
+        <div class="sector-history-dates mono"><span>${first.date}</span><span>${last.date}</span></div>
+        <div class="sector-history-caption">${rows.length} 个交易日 · 截至 ${last.date} 收盘</div>`;
+}
+
+async function openSectorHistoryPreview(anchor, pin) {
+    clearTimeout(sectorPreview.timer);
+    if (sectorPreview.anchor === anchor) {
+        if (pin && sectorPreview.pinned) closeSectorHistoryPreview();
+        else if (pin) sectorPreview.pinned = true;
         return;
     }
+    if (!pin && sectorPreview.pinned) return;
+    closeSectorHistoryPreview();
+    if (!anchor.isConnected || state.tab !== 'external' || document.hidden) return;
+    const panel = anchor.querySelector('.sector-history-panel');
+    const content = panel.querySelector('.sector-history-body');
+    const controller = new AbortController();
+    Object.assign(sectorPreview, { anchor, pinned: pin, controller });
+    anchor.querySelector('button').setAttribute('aria-expanded', 'true');
+    content.textContent = '正在读取收盘走势…';
+    panel.hidden = false;
+    const rect = anchor.getBoundingClientRect();
+    panel.style.left = Math.min(0, window.innerWidth - rect.left - panel.offsetWidth - 12) + 'px';
+    panel.classList.toggle('above', rect.bottom + 190 > window.innerHeight && rect.top > 230);
+    try {
+        const rows = await loadSectorClosingPrices(anchor.dataset.code, controller.signal);
+        if (!controller.signal.aborted) content.innerHTML = sectorHistoryChart(rows);
+    } catch (_) {
+        if (!controller.signal.aborted) content.textContent = '历史走势暂不可用，稍后可再试。';
+    }
+}
+
+document.addEventListener('pointerdown', e => {
+    if (sectorPreview.anchor && !sectorPreview.anchor.contains(e.target)) closeSectorHistoryPreview();
+});
+document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeSectorHistoryPreview();
+});
+
+function renderSectorHistoryEntry(board) {
+    const code = escapeHTML(board.code), name = escapeHTML(board.name);
+    return `<div class="sector-history-entry" data-code="${code}" onpointerenter="sectorHistoryPointer(this, true)" onpointerleave="sectorHistoryPointer(this, false)" onfocusout="if (!this.contains(event.relatedTarget)) closeSectorHistoryPreview()">
+        <button type="button" class="sector-history-trigger" aria-label="${name}：看走势" aria-expanded="false" aria-controls="sectorHistory-${code}" onclick="openSectorHistoryPreview(this.parentElement, true)">看走势</button>
+        <div id="sectorHistory-${code}" class="sector-history-panel" hidden role="region" aria-label="${name}历史走势"><strong>${name} · 近 60 日走势</strong><div class="sector-history-body" aria-live="polite"></div></div>
+    </div>`;
+}
+
+function formatSectorBreadth(value) {
+    if (!Number.isFinite(value)) return '--';
+    const rounded = Number(value.toFixed(1));
+    return ((rounded === 50 || rounded === 55) && value < rounded ? '<' : '') + rounded + '%';
+}
+
+function getSectorEntryReason(board) {
+    const breadth = `上涨家数占 ${formatSectorBreadth(board.breadthPct)}`;
+    const change = v => formatSectorTrendSigned(v, 2, '%');
+    if (board.trendState === 'uptrend') return `近5日、10日、60日涨幅均为正，${breadth}。`;
+    if (board.trendState === 'turning') {
+        const support = board.return10 > 0 ? '近10日也为正' : '近5日表现高于行业中位数';
+        return `近5日 ${change(board.return5)}，${support}；${breadth}。`;
+    }
+    if (board.trendState === 'momentum') {
+        const lag = [[5, board.return5], [10, board.return10], [60, board.return60]].find(([, v]) => Number.isFinite(v) && v <= 0);
+        return `当日 ${change(board.changePct)}，但${lag ? `近${lag[0]}日涨幅尚未转正` : '上涨的成分股不足55%'}。`;
+    }
+    return '数据不足，暂不解释入组原因。';
+}
+
+function renderSectorTrendCards(targetId, boards, emptyCopy, group) {
+    const container = document.getElementById(targetId);
+    if (!container) return;
+    const comparison = sectorTrendState.status === 'cached' ? null : sectorTrendState.comparison;
+    const exits = comparison?.moves.filter(m => m.from === group) || [];
+    const exitName = m => `${escapeHTML(m.name)}（${m.to === 'neutral' ? '本轮未入三组' : '转入' + SECTOR_GROUP_NAMES[m.to]}）`;
+    const exitText = exits.length ? `<div class="sector-group-exits"><strong>已退出本组 · ${exits.length}</strong> ${exits.slice(0, 5).map(exitName).join('、')}${exits.length > 5 ? `<details><summary>另 ${exits.length - 5} 个</summary>${exits.slice(5).map(exitName).join('、')}</details>` : ''}</div>` : '';
+    if (!boards?.length) {
+        const summary = sectorTrendState.summary;
+        const unknown = summary.totalCount > 0 && summary.insufficientCount === summary.totalCount;
+        container.innerHTML = `<div class="sector-trend-empty">${unknown ? '行业数据不足，暂不能判断本组。' : escapeHTML(emptyCopy)}</div>` + exitText;
+        return;
+    }
+    const openCodes = new Set([...container.querySelectorAll('details[data-sector-detail][open]')].map(el => el.dataset.sectorDetail));
+    const focused = document.activeElement?.closest?.('details[data-sector-detail] > summary');
+    const focusCode = focused && container.contains(focused) ? focused.parentElement.dataset.sectorDetail : null;
     container.innerHTML = boards.map((board, index) => {
         const breadthText = board.memberCount
             ? `${board.upCount}涨 / ${board.downCount}跌 / ${board.flatCount}平`
@@ -2524,43 +2668,50 @@ function renderSectorTrendCards(targetId, boards, emptyCopy) {
             ? `主力净流入占比 ${formatSectorTrendSigned(board.mainFlowPct, 2, '%')}`
             : '资金数据暂缺';
         return `
-            <article class="sector-trend-card" aria-label="${escapeHTML(`${board.name}，${board.trendLabel}，趋势分 ${Number.isFinite(board.score) ? board.score : '暂缺'}`)}">
+            <article class="sector-trend-card" aria-label="${escapeHTML(`${board.name}，${board.trendLabel}`)}">
                 <div class="sector-trend-card-head">
-                    <div class="sector-trend-identity">
-                        <div class="sector-trend-eyebrow"><span>${escapeHTML(board.typeLabel)}</span><span class="mono">${escapeHTML(board.code)}</span></div>
-                        <h3>${index + 1}. ${escapeHTML(board.name)}</h3>
+                    <div class="sector-name-row"><h3>${index + 1}. ${escapeHTML(board.name)}</h3>
+                        ${comparison?.labels[board.code] ? `<span class="sector-membership${comparison.labels[board.code] === '新进入' ? ' is-new' : ''}">${comparison.labels[board.code]}</span>` : ''}
                     </div>
-                    <div class="sector-trend-score"><strong class="mono">${Number.isFinite(board.score) ? board.score : '--'}</strong><span>趋势分</span></div>
+                    ${renderSectorHistoryEntry(board)}
                 </div>
-                <div class="sector-trend-metrics">
-                    <div><span>今日</span><strong class="mono ${getSectorTrendMetricClass(board.changePct)}">${formatSectorTrendSigned(board.changePct, 2, '%')}</strong></div>
-                    <div><span>5日</span><strong class="mono ${getSectorTrendMetricClass(board.return5)}">${formatSectorTrendSigned(board.return5, 2, '%')}</strong></div>
-                    <div><span>10日</span><strong class="mono ${getSectorTrendMetricClass(board.return10)}">${formatSectorTrendSigned(board.return10, 2, '%')}</strong></div>
-                    <div><span>60日</span><strong class="mono ${getSectorTrendMetricClass(board.return60)}">${formatSectorTrendSigned(board.return60, 2, '%')}</strong></div>
-                    <div><span>5日相对</span><strong class="mono ${getSectorTrendMetricClass(board.relative5)}">${formatSectorTrendSigned(board.relative5, 2, '%')}</strong></div>
-                    <div><span>上涨覆盖</span><strong class="mono">${Number.isFinite(board.breadthPct) ? `${board.breadthPct.toFixed(0)}%` : '--'}</strong></div>
-                </div>
-                <div class="sector-trend-evidence">
-                    <span>${escapeHTML(breadthText)}</span>
-                    <span>成交额 ${escapeHTML(formatSectorTrendAmount(board.amount))}</span>
-                    <span class="${getSectorTrendMetricClass(board.mainFlowPct)}">${escapeHTML(flowText)}</span>
-                </div>
-                ${board.etfMappingChecked ? `
-                    <div class="sector-trend-etf">
-                        <span>${board.etfMapping?.relation === 'related' ? '相近参考（非直接对应）' : '官方指数 / 参考 ETF'}</span>
-                        ${board.etfMapping
-                            ? `<strong>${escapeHTML(board.etfMapping.indexName)}${board.etfMapping.indexCode ? ` <em class="mono">${escapeHTML(board.etfMapping.indexCode)}</em>` : ''}</strong><strong>${escapeHTML(board.etfMapping.etfName)} <em class="mono">${escapeHTML(board.etfMapping.etfCode)}</em></strong>`
-                            : '<strong class="is-unmapped">暂无稳定对应 ETF</strong>'}
+                <p class="sector-entry-reason">${escapeHTML(getSectorEntryReason(board))}</p>
+                <div class="sector-trend-invalid"><strong>接下来看</strong><span>${escapeHTML(board.invalidCondition || '等待更完整数据后再判断。')}</span></div>
+                <details class="sector-details" data-sector-detail="${escapeHTML(board.code)}"${openCodes.has(board.code) ? ' open' : ''}>
+                    <summary>查看指标与参考</summary>
+                    <div class="sector-detail-body">
+                        <div class="sector-detail-meta">行业代码 ${escapeHTML(board.code)} · 排序用趋势分 ${Number.isFinite(board.score) ? board.score : '--'}</div>
+                        <div class="sector-trend-metrics">
+                            <div><span>今日</span><strong class="mono ${getSectorTrendMetricClass(board.changePct)}">${formatSectorTrendSigned(board.changePct, 2, '%')}</strong></div>
+                            <div><span>5日</span><strong class="mono ${getSectorTrendMetricClass(board.return5)}">${formatSectorTrendSigned(board.return5, 2, '%')}</strong></div>
+                            <div><span>10日</span><strong class="mono ${getSectorTrendMetricClass(board.return10)}">${formatSectorTrendSigned(board.return10, 2, '%')}</strong></div>
+                            <div><span>60日</span><strong class="mono ${getSectorTrendMetricClass(board.return60)}">${formatSectorTrendSigned(board.return60, 2, '%')}</strong></div>
+                            <div><span>5日较行业中位数</span><strong class="mono ${getSectorTrendMetricClass(board.relative5)}">${formatSectorTrendSigned(board.relative5, 2, ' 个百分点')}</strong></div>
+                            <div><span>上涨覆盖</span><strong class="mono">${escapeHTML(formatSectorBreadth(board.breadthPct))}</strong></div>
+                        </div>
+                        <div class="sector-trend-evidence">
+                            <span>${escapeHTML(breadthText)}</span>
+                            <span>成交额 ${escapeHTML(formatSectorTrendAmount(board.amount))}</span>
+                            <span class="${getSectorTrendMetricClass(board.mainFlowPct)}">${escapeHTML(flowText)}</span>
+                        </div>
+                        ${board.etfMappingChecked ? `
+                            <div class="sector-trend-etf">
+                                <span>${board.etfMapping?.relation === 'related' ? '相近参考（非直接对应）' : '官方指数 / 参考 ETF'}</span>
+                                ${board.etfMapping
+                                    ? `<strong>${escapeHTML(board.etfMapping.indexName)}${board.etfMapping.indexCode ? ` <em class="mono">${escapeHTML(board.etfMapping.indexCode)}</em>` : ''}</strong><strong>${escapeHTML(board.etfMapping.etfName)} <em class="mono">${escapeHTML(board.etfMapping.etfCode)}</em></strong>`
+                                    : '<strong class="is-unmapped">暂无稳定对应 ETF</strong>'}
+                            </div>
+                        ` : ''}
+                        <div class="sector-trend-candidates">
+                            <span>当前活跃个股</span>
+                            <div data-sector-candidates="${escapeHTML(board.key)}">${renderSectorTrendCandidates(board)}</div>
+                        </div>
                     </div>
-                ` : ''}
-                <div class="sector-trend-candidates">
-                    <span>当前活跃个股</span>
-                    <div data-sector-candidates="${escapeHTML(board.key)}">${renderSectorTrendCandidates(board)}</div>
-                </div>
-                <div class="sector-trend-invalid"><strong>失效观察</strong><span>${escapeHTML(board.invalidCondition || '等待更完整数据后再判断。')}</span></div>
+                </details>
             </article>
         `;
-    }).join('');
+    }).join('') + exitText;
+    if (focusCode) container.querySelector(`details[data-sector-detail="${focusCode}"] > summary`)?.focus({ preventScroll: true });
 }
 
 function updateExternalRefreshButton() {
@@ -2638,14 +2789,14 @@ function renderSectorTrendSnapshot(section = 'all') {
         workspace.dataset.uiState = uiState;
     }
     if (section === 'all' || section === 'industry') {
+        closeSectorHistoryPreview();
         renderExternalLeadStrip();
         renderSectorTrendOverview();
         renderSectorConceptHighlights();
-        renderSectorTrendCards('sectorTrendLeaders', sectorTrendState.groups.uptrend, '当前没有板块同时满足多周期趋势和上涨家数条件。');
-        renderSectorTrendCards('sectorTrendTurning', sectorTrendState.groups.turning, '当前没有明显的刚转强板块。');
-        renderSectorTrendCards('sectorTrendMomentum', sectorTrendState.groups.momentum, '当前没有需要单独提醒的单日异动。');
+        renderSectorTrendCards('sectorTrendLeaders', sectorTrendState.groups.uptrend, '可判定的行业中，暂无符合上涨趋势条件的板块。', 'uptrend');
+        renderSectorTrendCards('sectorTrendTurning', sectorTrendState.groups.turning, '可判定的行业中，暂无转强观察板块。', 'turning');
+        renderSectorTrendCards('sectorTrendMomentum', sectorTrendState.groups.momentum, '当前没有需要单独提醒的单日异动。', 'momentum');
     } else if (section === 'concepts') {
-        renderSectorTrendOverview();
         renderSectorConceptHighlights();
     } else if (section === 'candidates') {
         const boards = new Map(sectorTrendState.boards.map(board => [board.key, board]));
@@ -2654,13 +2805,15 @@ function renderSectorTrendSnapshot(section = 'all') {
             if (board) el.innerHTML = renderSectorTrendCandidates(board);
         });
     }
+    const comparisonEl = document.getElementById('sectorTrendComparison');
+    if (comparisonEl) comparisonEl.textContent = sectorTrendState.status === 'cached' ? '当前是缓存快照，暂不判断进出。' : sectorTrendState.comparison?.note || '';
     renderSectorTrendWorkspaceStatus();
     const metaEl = document.getElementById('sectorTrendMeta');
     if (metaEl) {
         const prefix = sectorTrendState.status === 'cached' ? '缓存于' : (sectorTrendState.phase === 'industry' ? '正在更新 · 上次扫描' : '本轮扫描');
         const timestamp = sectorTrendState.fetchedAt ? formatSectorTrendTime(sectorTrendState.fetchedAt, true) : '--';
         metaEl.textContent = hasSectorTrendSnapshot()
-            ? `${prefix} ${timestamp} · ${sectorTrendState.source || '公开板块行情'} · 5/10/60日趋势`
+            ? `${prefix} ${timestamp}`
             : (sectorTrendState.status === 'loading'
                 ? '正在扫描板块趋势'
                 : (sectorTrendState.status === 'error' ? '扫描失败 · 暂无可用快照' : '等待首次扫描'));
@@ -2706,13 +2859,19 @@ function openExternalWorkspace() {
     state.mode = 'external';
     state.isFrozen = false;
     setPrimaryWorkspace('external');
-    loadSectorTrendCache();
-    loadExternalLeadStripCache();
+    refreshSectorWorkspace();
+}
+
+function toggleSectorSupplement(open) {
+    if (state.tab !== 'external') return;
+    if (!open) { cancelExternalObservationTasks('supplement-closed',true); return; }
     renderSectorTrendSnapshot();
-    Promise.all([
-        refreshSectorTrendSnapshot({ reason: 'tab-enter' }),
-        refreshExternalLeadStripSnapshot({ reason: 'tab-enter' })
-    ]);
+    return Promise.all([refreshSectorTrendSnapshot({reason:'supplement'}),refreshExternalLeadStripSnapshot({reason:'supplement'})]);
+}
+function refreshSectorWorkspace() {
+    const close=refreshSectorClose();
+    if (document.getElementById('sectorSupplement')?.open) return Promise.all([close,toggleSectorSupplement(true)]);
+    return close;
 }
 
 function openMarketWorkspace(tab) {

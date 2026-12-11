@@ -195,10 +195,7 @@ function handleRefreshVisibilityChange() {
         return;
     }
     if (state.tab === 'external') {
-        Promise.all([
-            refreshSectorTrendSnapshot({ reason: 'visibility' }),
-            refreshExternalLeadStripSnapshot({ reason: 'visibility' })
-        ]).catch(error => console.error('[DailyGlance] external visibility refresh failed', error));
+        Promise.resolve(refreshSectorWorkspace()).catch(error => console.error('[DailyGlance] sector visibility refresh failed', error));
         return;
     }
     requestVisibleWorkspaceRefresh();
@@ -218,7 +215,10 @@ function startRefreshSchedulers() {
     refreshSchedulerRuntime.startedAt = Date.now();
     const tickLiveClock = () => {
         if (document.hidden) return;
-        if (state.tab === 'external') updateExternalRefreshButton();
+        if (state.tab === 'external') {
+            updateSectorCloseButton();
+            if (document.getElementById('sectorSupplement')?.open) updateExternalRefreshButton();
+        }
         const clock = document.getElementById('liveClock');
         if (!clock) return;
         const d = getBJDate();
@@ -230,6 +230,11 @@ function startRefreshSchedulers() {
     // 30s 批量侧边栏价格刷新：1 次 JSONP 拿全部侧边栏标的实时价格
     registerRefreshInterval(() => {
         if (document.hidden) return;
+        if (state.tab === 'external') {
+            // 跨过收盘确认时段后只换一次目标日，不按 30 秒反复读取行业指数日线。
+            if (!sectorCloseState.inFlight && sectorCloseState.target !== getExpectedConfirmedDate() && canRequestMarketData()) refreshSectorClose();
+            return;
+        }
         if (isMarketOpen()) refreshSidebarRealtime();
         else refreshPostCloseConfirmation().catch(error => console.error('[DailyGlance] post-close confirmation failed', error));
     }, SYS_CONFIG.THROTTLE_MS);

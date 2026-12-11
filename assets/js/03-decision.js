@@ -2561,7 +2561,7 @@ function* updateIndicatorSteps(incrementalIdx = -1, sliceMs = 0, canCommit = nul
         return;
     }
 
-    if (incrementalIdx === -1 && !isMarketOnlyMutation && (mutation.mode === 'full' || mutation.mode === 'strategy-only')
+    if (!state.isolatedIndexCaches && incrementalIdx === -1 && !isMarketOnlyMutation && (mutation.mode === 'full' || mutation.mode === 'strategy-only')
         && isCurrentDerivedDecisionCache(derivedIndicatorCache.get(cacheKey))) {
         const cached = derivedIndicatorCache.get(cacheKey);
         state.indicators.ma = cached.indicators.ma;
@@ -2685,7 +2685,9 @@ function* updateIndicatorSteps(incrementalIdx = -1, sliceMs = 0, canCommit = nul
     }
     state.indicatorKey = nextKey;
     state.pendingIndicatorMutation = null;
-    storePreparedDerivedIndicatorCache(cacheKey,state.id,state.period,state.strategy,full,state.indicators);
-    PERF.mark(perfTrace, 'cache-store');
+    if (!state.isolatedIndexCaches) {
+        storePreparedDerivedIndicatorCache(cacheKey,state.id,state.period,state.strategy,full,state.indicators);
+        PERF.mark(perfTrace, 'cache-store');
+    }
     PERF.end(perfTrace, { status: shouldFullRebuild ? 'full' : mutation.mode, points: full.length });
 }

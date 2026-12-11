@@ -15,9 +15,9 @@
 <link rel="icon" href="assets/icons/favicon.svg" type="image/svg+xml">
 <link rel="alternate icon" href="assets/icons/favicon.png" type="image/png">
 <link rel="apple-touch-icon" href="assets/icons/favicon.png">
-<script src="assets/vendor/chart.umd.min.js?v=20261211-01"></script>
+<script src="assets/vendor/chart.umd.min.js?v=20261211-02"></script>
 <script>window.Chart || document.write('<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"><\/script>')</script>
-<link rel="stylesheet" href="assets/css/dailyglance.css?v=20261211-01">
+<link rel="stylesheet" href="assets/css/dailyglance.css?v=20261211-02">
 </head>
 <body class="dailyglance-app">
 
@@ -44,6 +44,15 @@
             <button type="button" class="sg-close" onclick="toggleHelp()" title="关闭帮助" aria-label="关闭帮助">×</button>
         </div>
         <div class="sg-body">
+            <section class="terminal-block no-bg" aria-labelledby="helpStartTitle">
+                <h3 id="helpStartTitle" class="block-title help-title">今天从哪里开始？</h3>
+                <ul class="text-dim help-steps">
+                    <li><strong>想了解市场环境？</strong> 看「大盘数据」，了解主要指数整体偏强、偏弱，还是表现不一。</li>
+                    <li><strong>想跟踪某个行业？</strong> 在电脑端打开「板块观察」，看指数自身的收盘走势、模型风险变化和接下来要确认的条件。</li>
+                    <li><strong>只关心某只股票？</strong> 直接进「自选股池」，看这只股票的模型结论和风险，不必先看大盘或板块。</li>
+                </ul>
+                <p class="text-dim help-link-row">收盘后想做完整复盘，可以按「大盘数据 → 板块观察 → 自选股池」的顺序看。</p>
+            </section>
             <div class="terminal-block no-bg">
                 <div class="block-title help-title">每日使用</div>
                 <ul class="text-dim help-steps">
@@ -81,7 +90,7 @@
         </div>
     </div>
     <div class="header-center" id="mainTabs">
-        <button type="button" class="nav-btn" data-tab="external">板块趋势</button>
+        <button type="button" class="nav-btn" data-tab="external">板块观察</button>
         <button type="button" class="nav-btn active" data-tab="index" aria-current="page">大盘数据</button>
         <button type="button" class="nav-btn" data-tab="stock">自选股池</button>
     </div>
@@ -211,12 +220,28 @@
 <main id="externalWorkspace" class="external-workspace" data-ui-state="idle" hidden>
     <div class="external-shell">
         <div class="external-page-head">
+            <div class="external-page-copy"><h1>板块指数观察</h1><p class="text-dim">对照行业指数的收盘走势和模型动作。这里观察的是指数，不是 ETF 买卖建议，也不改变自选股结论。</p></div>
+            <button id="sectorCloseRefresh" type="button" class="icon-btn icon-btn-label" onclick="refreshSectorClose({manual:true})">重新核对</button>
+        </div>
+        <section class="sector-brief" aria-labelledby="sectorCloseHeadline">
+            <p id="sectorCloseDate" class="external-snapshot-meta mono"></p>
+            <h2 id="sectorCloseHeadline">等待核对指数收盘</h2>
+            <p id="sectorCloseCoverage" class="sector-brief-counts"></p>
+            <p id="sectorCloseStatus" class="sector-brief-counts" role="status" aria-live="polite"></p>
+        </section>
+        <section aria-labelledby="sectorIndexTitle">
+            <div class="external-section-head"><h2 id="sectorIndexTitle">三个行业指数</h2><span class="external-snapshot-meta">B：模型风险仓位从零提高　·　S：模型风险仓位归零</span></div>
+            <div id="sectorCloseGrid" class="sector-close-grid"></div>
+        </section>
+        <details id="sectorSupplement" class="sector-supplement" ontoggle="toggleSectorSupplement(this.open)">
+        <summary>更多市场背景：行业趋势、概念与外盘</summary>
+        <div class="sector-supplement-body">
+        <div class="external-page-head">
             <div class="external-page-copy">
-                <div class="external-kicker">A-SHARE SECTOR RADAR</div>
-                <h1>板块趋势</h1>
+                <h2>板块趋势</h2>
             </div>
             <div class="external-page-actions">
-                <div id="sectorTrendStatus" class="data-status-pill data-status-info" role="status" aria-live="polite" tabindex="0" aria-label="等待扫描：进入页面后将扫描 A 股行业与概念板块" data-tooltip="进入页面后将扫描 A 股行业与概念板块">
+                <div id="sectorTrendStatus" class="data-status-pill data-status-info" role="status" aria-live="polite" tabindex="0" aria-label="等待扫描：展开市场背景后扫描 A 股行业与概念板块" data-tooltip="展开市场背景后扫描 A 股行业与概念板块">
                     <span class="data-status-dot"></span>
                     <span class="data-status-label">等待扫描</span>
                 </div>
@@ -230,33 +255,23 @@
             </div>
         </div>
 
-        <section class="external-env-strip" aria-labelledby="externalLeadStripTitle">
-            <div class="external-env-strip-label">
-                <strong id="externalLeadStripTitle">外部环境推测</strong>
-                <span id="externalLeadStripMeta" class="mono">等待外盘</span>
-            </div>
-            <div id="externalLeadStrip" class="external-env-strip-items" aria-live="polite"></div>
-            <div class="external-env-strip-boundary">待 A 股确认</div>
-        </section>
-
         <section aria-labelledby="sectorOverviewTitle">
             <div class="external-section-head">
                 <div>
-                    <div class="external-section-kicker">行业扫描</div>
-                    <h2 id="sectorOverviewTitle">当前板块状态</h2>
+                    <h2 id="sectorOverviewTitle">本轮行业趋势</h2>
                 </div>
                 <div id="sectorTrendMeta" class="external-snapshot-meta mono">等待首次扫描</div>
             </div>
-            <div id="sectorTrendOverview" class="sector-summary-grid" aria-live="polite"></div>
+            <div id="sectorTrendOverview" aria-live="polite"></div>
+            <p id="sectorTrendComparison" class="sector-comparison-note" aria-live="polite"></p>
         </section>
 
         <section class="external-data-section" aria-labelledby="sectorLeadersTitle">
             <div class="external-section-head">
                 <div>
-                    <div class="external-section-kicker">多周期同向</div>
                     <h2 id="sectorLeadersTitle">上涨趋势板块</h2>
                 </div>
-                <div class="external-snapshot-meta mono">5日、10日、60日走强 · 上涨家数扩散</div>
+                <div class="external-snapshot-meta mono">5日、10日、60日涨幅均为正 · 多数成分股上涨</div>
             </div>
             <div id="sectorTrendLeaders" class="sector-trend-grid" aria-live="polite"></div>
         </section>
@@ -264,8 +279,7 @@
         <section class="external-data-section" aria-labelledby="sectorTurningTitle">
             <div class="external-section-head">
                 <div>
-                    <div class="external-section-kicker">趋势改善</div>
-                    <h2 id="sectorTurningTitle">刚刚转强</h2>
+                    <h2 id="sectorTurningTitle">转强观察</h2>
                 </div>
                 <div class="external-snapshot-meta mono">短中期强度改善 · 尚需继续确认</div>
             </div>
@@ -275,12 +289,20 @@
         <section class="external-data-section" aria-labelledby="sectorMomentumTitle">
             <div class="external-section-head">
                 <div>
-                    <div class="external-section-kicker">避免追高误判</div>
                     <h2 id="sectorMomentumTitle">单日异动</h2>
                 </div>
                 <div class="external-snapshot-meta mono">当日强势 ≠ 已形成上涨趋势</div>
             </div>
             <div id="sectorTrendMomentum" class="sector-trend-grid sector-trend-grid-compact" aria-live="polite"></div>
+        </section>
+
+        <section class="external-env-strip" aria-labelledby="externalLeadStripTitle">
+            <div class="external-env-strip-label">
+                <strong id="externalLeadStripTitle">外部环境推测</strong>
+                <span id="externalLeadStripMeta" class="mono">等待外盘</span>
+            </div>
+            <div id="externalLeadStrip" class="external-env-strip-items" aria-live="polite"></div>
+            <div class="external-env-strip-boundary">待 A 股确认</div>
         </section>
 
         <section class="external-data-section" aria-labelledby="sectorConceptTitle">
@@ -296,26 +318,30 @@
 
         <div class="external-boundary-note">
             <strong>使用边界</strong>
-            <span>本页仅根据公开行情对行业与概念板块做趋势排名；顶部外部环境推测只映射美股主题可能影响的行业，必须等待 A 股确认。上述内容不参与大盘八指数、核心宽基环境、个股仓位、B/S 或收益计算；活跃个股只作只读观察，不代表买入建议。</span>
+            <span>本栏仅根据公开行情对行业与概念板块做趋势排名；外部环境推测只映射美股主题可能影响的行业，必须等待 A 股确认。上述内容不参与大盘八指数、核心宽基环境、个股仓位、B/S 或收益计算；活跃个股只作只读观察，不代表买入建议。</span>
         </div>
+        </div>
+        </details>
         <div class="chart-copyright-line external-copyright">© 2026 LINPO LAB · 仅供研究观察，不构成投资建议</div>
     </div>
 </main>
 
 <div id="toastContainer"></div>
-<script src="assets/js/00-strategy-config.js?v=20261211-01"></script>
-<script src="assets/js/01-config-ui.js?v=20261211-01"></script>
-<script src="assets/js/02-data.js?v=20261211-01"></script>
-<script src="assets/js/02-observation-data.js?v=20261211-01"></script>
-<script src="assets/js/03-calculations.js?v=20261211-01"></script>
-<script src="assets/js/03-explain.js?v=20261211-01"></script>
-<script src="assets/js/03-summary.js?v=20261211-01"></script>
-<script src="assets/js/03-wave-regime.js?v=20261211-01"></script>
-<script src="assets/js/03-wave-rejection.js?v=20261211-01"></script>
-<script src="assets/js/03-decision.js?v=20261211-01"></script>
-<script src="assets/js/04-render.js?v=20261211-01"></script>
-<script src="assets/js/05-app.js?v=20261211-01"></script>
-<script src="assets/js/06-settings.js?v=20261211-01"></script>
-<script src="assets/js/07-refresh-controller.js?v=20261211-01"></script>
+<script src="assets/js/00-strategy-config.js?v=20261211-02"></script>
+<script src="assets/js/01-config-ui.js?v=20261211-02"></script>
+<script src="assets/js/02-data.js?v=20261211-02"></script>
+<script src="assets/js/02-observation-data.js?v=20261211-02"></script>
+<script src="assets/js/02-sector-close.js?v=20261211-02"></script>
+<script src="assets/js/03-calculations.js?v=20261211-02"></script>
+<script src="assets/js/03-explain.js?v=20261211-02"></script>
+<script src="assets/js/03-summary.js?v=20261211-02"></script>
+<script src="assets/js/03-wave-regime.js?v=20261211-02"></script>
+<script src="assets/js/03-wave-rejection.js?v=20261211-02"></script>
+<script src="assets/js/03-decision.js?v=20261211-02"></script>
+<script src="assets/js/04-render.js?v=20261211-02"></script>
+<script src="assets/js/04-sector-close.js?v=20261211-02"></script>
+<script src="assets/js/05-app.js?v=20261211-02"></script>
+<script src="assets/js/06-settings.js?v=20261211-02"></script>
+<script src="assets/js/07-refresh-controller.js?v=20261211-02"></script>
 </body>
 </html>

@@ -84,20 +84,22 @@ function getMarketContextKey() {
     if (typeof CORE_MARKET_INDEX_IDS === 'undefined' || !CORE_MARKET_INDEX_IDS.some(id => state.rawData?.[id]?.length)) return '';
     // 只取参与计票的确认历史；观察指数、实时 quote 与 overlay 不进入核心宽基依赖。
     const seriesKey = CORE_MARKET_INDEX_IDS.map(id => `${id}:${getMarketSeriesSignature(state.rawData?.[id]) || 'missing'}`).join('|');
-    if (marketContextKeyMemo.seriesKey !== seriesKey) {
-        marketContextKeyMemo.seriesKey = seriesKey;
+    const memo = state.isolatedIndexCaches?.marketKey || marketContextKeyMemo;
+    if (memo.seriesKey !== seriesKey) {
+        memo.seriesKey = seriesKey;
         // 每根决策只保存共享的短指纹，不复制三份历史签名。
-        marketContextKeyMemo.key = `core_${hashString32(seriesKey)}`;
+        memo.key = `core_${hashString32(seriesKey)}`;
     }
-    return marketContextKeyMemo.key;
+    return memo.key;
 }
 
 function ensureIndexIndicators(id) {
     const data = state.rawData[id]; 
     if (!data || data.length < 60) return null;
     const cacheKey = `daily_${getMarketSeriesSignature(data)}`;
-    if (!indexIndicators[id] || indexIndicators[id].key !== cacheKey) indexIndicators[id] = { key: cacheKey, ma20: Calcs.ma(data, 20), ma60: Calcs.ma(data, 60) };
-    return indexIndicators[id];
+    const cache = state.isolatedIndexCaches?.marketIndicators || indexIndicators;
+    if (!cache[id] || cache[id].key !== cacheKey) cache[id] = { key: cacheKey, ma20: Calcs.ma(data, 20), ma60: Calcs.ma(data, 60) };
+    return cache[id];
 }
 
 function getIndexTrend(id, date) {

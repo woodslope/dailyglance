@@ -297,6 +297,7 @@ async function refreshExternalLeadStripSnapshot(options = {}) {
 // ==========================================
 const SECTOR_TREND_CONFIG = {
     CACHE_KEY: 'dg_sector_trend_snapshot_v2',
+    CLOSES_KEY: 'dg_sector_class_closes_v1',
     LEGACY_CACHE_KEYS: ['dg_sector_trend_snapshot_v1', 'dg_external_market_snapshot_v1', 'dg_external_lead_snapshot_v1'],
     COOLDOWN_MS: 60000,
     REQUEST_TIMEOUT_MS: 8000,
@@ -326,11 +327,19 @@ const INDUSTRY_ETF_MAP = Object.freeze([
     { names: ['印制电路板', '元件'], relation: 'related', indexCode: '', indexName: '电子行业相关方向', etfCode: '515260', etfName: '电子ETF' }
 ]);
 
+const SECTOR_GROUP_NAMES = Object.freeze({ uptrend: '上涨趋势', turning: '转强观察', momentum: '单日异动' });
+const SECTOR_NEXT_WATCH = Object.freeze({
+    uptrend: '若5日或10日涨幅不再为正，或上涨家数不足55%，就不再满足上涨趋势条件。',
+    turning: '看5日涨幅能否保持为正，并且至少一半成分股仍在上涨。',
+    momentum: '先看5日、10日、60日涨幅能否同时为正，且至少55%的成分股上涨，不只看当天涨幅。'
+});
+
 const sectorTrendState = {
     boards: [],
     concepts: [],
     groups: { uptrend: [], turning: [], momentum: [] },
-    summary: { totalCount: 0, conceptCount: 0, conceptTotal: 0, uptrendCount: 0, turningCount: 0, momentumCount: 0, strongest: '' },
+    comparison: null,
+    summary: { totalCount: 0, conceptCount: 0, conceptTotal: 0, uptrendCount: 0, turningCount: 0, momentumCount: 0 },
     source: '',
     fetchedAt: 0,
     lastAttemptAt: 0,
@@ -396,6 +405,7 @@ function sanitizeSectorTrendBoard(item, options = {}) {
         stale: options.stale ?? item?.stale
     });
     if (!candidates.length && leader) candidates.push(leader);
+    const trendState = ['uptrend', 'turning', 'momentum', 'neutral', 'insufficient'].includes(item?.trendState) ? item.trendState : 'neutral';
     const board = {
         key: `${type}:${code}`,
         code,
@@ -422,10 +432,10 @@ function sanitizeSectorTrendBoard(item, options = {}) {
         relative5: getFiniteSectorNumber(item?.relative5, null),
         relative10: getFiniteSectorNumber(item?.relative10, null),
         score: Math.max(0, Math.min(100, Math.round(getFiniteSectorNumber(item?.score, 0)))),
-        trendState: ['uptrend', 'turning', 'momentum', 'neutral', 'insufficient'].includes(item?.trendState) ? item.trendState : 'neutral',
-        trendLabel: String(item?.trendLabel || '待判定'),
+        trendState,
+        trendLabel: SECTOR_GROUP_NAMES[trendState] || String(item?.trendLabel || '待判定'),
         tone: String(item?.tone || 'is-neutral'),
-        invalidCondition: String(item?.invalidCondition || ''),
+        invalidCondition: SECTOR_NEXT_WATCH[trendState] || String(item?.invalidCondition || ''),
         candidates,
         quoteAt: normalizeSectorQuoteAt(item?.quoteAt ?? item?.f124),
         stale: options.stale ?? !!item?.stale
@@ -487,24 +497,16 @@ function scoreSectorTrendBoard(board, medians) {
 
     const multiPeriodUp = board.return5 > 0 && board.return10 > 0 && board.return60 > 0;
     let trendState = 'neutral';
-    let trendLabel = '未进入前排';
     let tone = 'is-neutral';
-    let invalidCondition = '';
     if (multiPeriodUp && board.breadthPct >= 55 && score >= 65) {
         trendState = 'uptrend';
-        trendLabel = '上涨趋势';
         tone = 'is-positive';
-        invalidCondition = '若5日或10日涨幅转负，或上涨家数降至50%以下，趋势转为观察。';
     } else if (board.return5 > 0 && (board.return10 > 0 || board.relative5 > 0) && board.breadthPct >= 50 && score >= 48) {
         trendState = 'turning';
-        trendLabel = '刚刚转强';
         tone = 'is-mixed';
-        invalidCondition = '若5日涨幅转负或上涨家数不足50%，转强观察失效。';
     } else if (board.changePct >= 2.5 && (!multiPeriodUp || board.breadthPct < 55)) {
         trendState = 'momentum';
-        trendLabel = '单日异动';
         tone = 'is-warning';
-        invalidCondition = '需等5日与10日涨幅同步转正且上涨家数扩散，才升级为趋势。';
     }
     return {
         ...board,
@@ -512,9 +514,9 @@ function scoreSectorTrendBoard(board, medians) {
         relative10: Number.isFinite(board.return10) && Number.isFinite(medians.return10) ? board.return10 - medians.return10 : null,
         score,
         trendState,
-        trendLabel,
+        trendLabel: SECTOR_GROUP_NAMES[trendState] || '未入上述分组',
         tone,
-        invalidCondition
+        invalidCondition: SECTOR_NEXT_WATCH[trendState] || ''
     };
 }
 
@@ -545,9 +547,9 @@ function buildSectorTrendSnapshot(rawBoards = [], options = {}) {
             displayed.push(item);
         }
     });
-    const strongest = uptrend[0] || turning[0] || momentum[0] || null;
     return {
         boards: displayed,
+        classified: scored, // 收盘对照必须使用所有行业，而不是截断的前排卡片。
         groups: { uptrend, turning, momentum },
         summary: {
             totalCount: scored.length,
@@ -555,11 +557,100 @@ function buildSectorTrendSnapshot(rawBoards = [], options = {}) {
             uptrendCount: scored.filter(item => item.trendState === 'uptrend').length,
             turningCount: scored.filter(item => item.trendState === 'turning').length,
             momentumCount: scored.filter(item => item.trendState === 'momentum').length,
-            strongest: strongest?.name || '',
             median5: medians.return5,
             median10: medians.return10
         }
     };
+}
+
+// 以行情自身的北京时间决定交易日；请求时间既不能替代行情日期，也不能证明已收盘。
+function compareSectorClassifications(boards, industry, now = Date.now()) {
+    const result = { note: '', labels: {}, moves: [], comparable: 0 };
+    if (!industry.complete || !industry.total || boards.length !== industry.total || new Set(boards.map(b => b.code)).size !== industry.total) {
+        result.note = '行业未扫描完整，暂不判断进出。';
+        return result;
+    }
+    const clock = ts => new Date(ts + 8 * 3600000).toISOString().slice(0, 16);
+    const nowBJ = clock(now);
+    const lastClose = getLastTradingDate(new Date(nowBJ));
+    const quotes = boards.map(b => b.quoteAt > 0 && b.quoteAt <= now ? clock(b.quoteAt) : '');
+    const day = quotes.reduce((max, t) => t > max ? t : max, '').slice(0, 10);
+    if (!isTradingDay(day) || (day !== nowBJ.slice(0, 10) && day !== lastClose)) {
+        result.note = '行情交易日未确认，暂不判断进出。';
+        return result;
+    }
+    const prior = getPreviousTradingDate(new Date(day + 'T12:00:00'));
+    const generation = dataTaskRuntime.generation;
+    let closes = {};
+    try {
+        const saved = JSON.parse(localStorage.getItem(SECTOR_TREND_CONFIG.CLOSES_KEY));
+        if (saved?.generation === generation && saved.days && typeof saved.days === 'object') closes = saved.days;
+    } catch (_) { /* 缓存不可读时不能猜测上一交易日分类。 */ }
+    const baseline = closes[prior];
+    const isClosed = day === lastClose;
+    const closing = {};
+    let eligible = 0;
+    boards.forEach((b, i) => {
+        const time = quotes[i];
+        if (!time.startsWith(day) || time.slice(11) < '09:30' || b.trendState === 'insufficient') return;
+        if (isClosed && time.slice(11) < '15:00') return;
+        eligible++;
+        if (isClosed) closing[b.code] = b.trendState;
+        const before = baseline?.[b.code];
+        if (before !== 'neutral' && !Object.hasOwn(SECTOR_GROUP_NAMES, before)) return;
+        result.comparable++;
+        if (Object.hasOwn(SECTOR_GROUP_NAMES, b.trendState)) result.labels[b.code] = before === b.trendState ? '仍在' : '新进入';
+        if (before !== b.trendState) result.moves.push({ code: b.code, name: b.name, from: before, to: b.trendState });
+    });
+    if (!eligible) {
+        result.note = `${day} 尚无可核实的${isClosed ? '收盘' : '盘中'}分类，暂不判断进出。`;
+        return result;
+    }
+    if (isClosed && canPersistSessionData()) {
+        closes[day] = { ...closes[day], ...closing };
+        const days = Object.fromEntries(Object.entries(closes).filter(([d]) => isValidMarketDate(d)).sort(([a],[b]) => b.localeCompare(a)).slice(0, 2));
+        try { localStorage.setItem(SECTOR_TREND_CONFIG.CLOSES_KEY, JSON.stringify({ generation, days })); } catch (_) { /* 当前榜单仍可用。 */ }
+    }
+    const scope = `${day} ${isClosed ? '收盘' : '盘中暂定'} · 对比 ${prior} 收盘`;
+    result.note = baseline
+        ? `${scope}。${!result.comparable ? '没有可对照的行业，暂不判断进出。' : result.comparable < boards.length ? '仅比较两次数据均完整的行业。' : '按分类比较，不按前排名次。'}`
+        : `${scope}。本机没有上一交易日收盘记录，暂不判断进出。交易日 15:16 后打开或刷新本页，可为下个交易日留存对照。`;
+    if (!getTradingCalendarInfo(day).covered || !getTradingCalendarInfo(prior).covered) result.note += ' 交易日按工作日推算。';
+    return result;
+}
+
+const sectorPriceCache = new Map();
+
+async function loadSectorClosingPrices(code, signal) {
+    if (!/^BK\d{4}$/.test(code) || state.tab !== 'external' || document.hidden || !canRequestMarketData()) throw new Error('行业走势暂不可用');
+    const end = getExpectedConfirmedDate();
+    const cached = sectorPriceCache.get(code);
+    if (cached?.end === end && Date.now() < cached.until) {
+        if (cached.rows) return cached.rows;
+        throw new Error('历史走势暂不可用');
+    }
+    const scope = createObservationRequestScope(signal, SECTOR_TREND_CONFIG.REQUEST_TIMEOUT_MS);
+    try {
+        const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=90.${code}&klt=101&fqt=0&end=${end.replace(/-/g, '')}&lmt=60&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61`;
+        const response = await fetch(url, { signal: scope.signal, credentials: 'omit' });
+        if (!response.ok) throw new Error('行业日线请求失败');
+        const payload = await response.json();
+        throwIfObservationAborted(scope.signal);
+        if (payload?.rc !== 0 || payload.data?.code !== code || !Array.isArray(payload.data.klines)) throw new Error('行业日线无效');
+        const byDate = new Map();
+        for (const row of payload.data.klines) {
+            const [date, , raw] = typeof row === 'string' ? row.split(',') : [];
+            const close = finiteMarketNumber(raw);
+            if (isValidMarketDate(date) && date <= end && close > 0) byDate.set(date, { date, close });
+        }
+        const rows = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-60);
+        if (rows.length < 2) throw new Error('行业日线不足');
+        sectorPriceCache.set(code, { end, rows, until: rows.at(-1).date === end ? Infinity : Date.now() + 60000 });
+        return rows;
+    } catch (error) {
+        if (!signal?.aborted) sectorPriceCache.set(code, { end, until: Date.now() + 60000 });
+        throw error;
+    } finally { scope.cleanup(); }
 }
 
 function buildSectorConceptSnapshot(rawBoards = []) {
@@ -818,6 +909,7 @@ async function refreshSectorTrendSnapshot(options = {}) {
         if (!industry.rows.length) {
             sectorTrendState.error = errors.join('；') || '板块行情暂不可用';
             sectorTrendState.status = sectorTrendState.summary.totalCount ? 'cached' : 'error';
+            sectorTrendState.comparison = null;
             sectorTrendState.phase = '';
             sectorTrendState.conceptStatus = 'error';
             sectorTrendState.lastStableStatus = sectorTrendState.status;
@@ -829,6 +921,7 @@ async function refreshSectorTrendSnapshot(options = {}) {
             return sectorTrendState;
         }
         const snapshot = buildSectorTrendSnapshot(industry.rows, { industryOnly: true });
+        sectorTrendState.comparison = compareSectorClassifications(snapshot.classified, industry);
         sectorTrendState.boards = snapshot.boards;
         applyIndustryEtfMappings(sectorTrendState.boards);
         sectorTrendState.groups = snapshot.groups;
@@ -887,7 +980,9 @@ function restoreCancelledObservationState(snapshotState, hasSnapshot, previousSt
     snapshotState.error = previousState?.error || '';
 }
 
-function cancelExternalObservationTasks(reason = 'lifecycle') {
+function cancelExternalObservationTasks(reason = 'lifecycle', supplementOnly = false) {
+    if (!supplementOnly && typeof cancelSectorClose === 'function') cancelSectorClose(reason);
+    if (typeof closeSectorHistoryPreview === 'function') closeSectorHistoryPreview();
     const cancelLeadStrip = !!externalLeadStripController || !!externalLeadStripState.inFlight;
     const cancelSectorTrend = !!sectorTrendController || !!sectorTrendState.inFlight;
     const hasCommittedIndustry = cancelSectorTrend && sectorTrendState.committedGeneration === sectorTrendGeneration;
