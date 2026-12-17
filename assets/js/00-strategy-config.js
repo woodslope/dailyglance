@@ -1,9 +1,9 @@
 /* DailyGlance [0] - production strategy configuration. Keep classic script order. */
 // Strategy parameters live here so ordinary UI changes do not imply a strategy-file change.
 
-const APP_BUILD = '2026-12-11-02';
-const SIGNAL_VERSION = 'v4.2.50';
-const WAVE_GOVERNANCE_VERSION = 'wave-regime-v16';
+const APP_BUILD = '2026-12-17-01';
+const SIGNAL_VERSION = 'v4.2.51';
+const WAVE_GOVERNANCE_VERSION = 'wave-regime-v17';
 window.__DG_BUILD__ = APP_BUILD;
 
 const ACTIVE_STRATEGY_NAME = '波段抄底型';
@@ -135,6 +135,15 @@ STRATEGIES['波段抄底型'].waveRejectionProtection.delayedPullbackRecovery = 
     "touchToleranceAtr": 0.5,
     "targetPosition": 30,
     "requireExistingTarget": false
+};
+
+// 成熟止盈旧事件超过正常恢复窗口后，不再要求收复早已远离的止盈参考价：
+// 当日新有效买入信号、事件后独立积分（≥4分且≥2个计分组）、事件后新确认枢轴、
+// 当前环境资格与防守距离全部通过时，释放旧事件并只建立最多30%新一轮试探仓。
+STRATEGIES['波段抄底型'].waveRejectionProtection.matureProfitStaleReset = {
+    minimumEventAgeTradingDays: 11,
+    minimumPostEventScore: 4,
+    minimumScoreGroups: 2
 };
 
 // 指数与个股共用“新仓冲高失败”语义，但按指数波动特征使用独立阈值。

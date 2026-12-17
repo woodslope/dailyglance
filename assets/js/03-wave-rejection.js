@@ -137,13 +137,171 @@ function getWaveDelayedProfitReentryContext(input) {
     return null;
 }
 
+// 成熟止盈旧事件超过正常恢复窗口后，允许由当日新买入信号、事件后积分、新枢轴与当前防守共同释放；
+// 任何真实风险上限、止损事件和原有延迟恢复链均继续优先。
+function getWaveMatureProfitStaleResetContext(idx, full, meta, prevPos, targetPosition, strategy, decisionContext, original) {
+    const config = strategy?.waveRejectionProtection;
+    const rule = config?.matureProfitStaleReset;
+    if (!rule) return null;
+    const item = full?.[idx] || {};
+    const rawSignals = Array.isArray(item._signals) ? item._signals : [];
+    const previous = full?.[idx - 1]?._decision?.waveRejectionProtection;
+    const eventDay = Number.isInteger(previous?.triggerDay) ? previous.triggerDay : null;
+    const eventAge = eventDay != null ? idx - eventDay : null;
+    const minimumEventAgeTradingDays = Math.max(1, Number(rule.minimumEventAgeTradingDays) || 11);
+    const minimumPostEventScore = Math.max(1, Number(rule.minimumPostEventScore) || 4);
+    const minimumScoreGroups = Math.max(2, Number(rule.minimumScoreGroups) || 2);
+    const signalLow = Number(item.low);
+    const close = Number(item.close);
+    const evidence = {
+        applied: false,
+        reason: '',
+        eventDay,
+        eventDate: eventDay != null ? (full?.[eventDay]?.date || '') : '',
+        eventAge,
+        minimumEventAgeTradingDays,
+        freshBuySignals: [],
+        postEventScore: 0,
+        minimumPostEventScore,
+        scoreGroupCount: 0,
+        minimumScoreGroups,
+        postEventScoreSignals: [],
+        pivot: { day: null, value: null },
+        entryPosition: 0,
+        baseTargetPosition: targetPosition,
+        targetPosition: 0,
+        riskCleared: false,
+        risk: null,
+        defense: {
+            localDefense: null,
+            hardDefense: null,
+            entryDefense: null,
+            entryDefenseSource: '',
+            supportSource: '',
+            distanceRatio: null,
+            maximumDistanceRatio: null,
+            acceptable: false
+        }
+    };
+    const fail = reason => ({ record: null, evidence: { ...evidence, applied: false, reason } });
+
+    if (!(Number(targetPosition) > 0)) return fail('no-entry-target');
+    if (prevPos !== 0) return fail('position-not-flat');
+    if (decisionContext?.isCriticalExit) return fail('critical-exit');
+    if (state.strategy !== '波段抄底型' || state.mode !== 'stock' || state.period !== 'daily') return fail('not-wave-stock-daily');
+    if (!previous) return fail('no-previous-protection');
+    if (previous.eventType !== 'mature_profit_rejection') return fail('previous-event-not-mature-profit');
+    if (previous.targetPosition !== 0) return fail('previous-target-not-zero');
+    if (!(previous.active || previous.recoveryPending)) return fail('previous-event-inactive');
+    if (!['locked', 'recovery_pending'].includes(previous.status)) return fail('previous-status-not-locked');
+    if (!original || original.entryDayVeto) return fail('entry-day-veto');
+    if (original.eventType !== previous.eventType || original.triggerDay !== previous.triggerDay) return fail('original-event-mismatch');
+    if (['triggered', 'pending_hard_break'].includes(original.status)) return fail('original-hard-event');
+    if (!['locked', 'recovery_pending'].includes(original.status)) return fail('original-status-not-locked');
+    if (!Number.isInteger(eventDay) || eventDay < 0 || !Number.isInteger(eventAge)) return fail('invalid-event-day');
+    if (eventAge < minimumEventAgeTradingDays) return fail('event-window-too-young');
+    if (!Number.isFinite(close) || !Number.isFinite(signalLow) || signalLow <= 0) return fail('invalid-current-price');
+
+    evidence.freshBuySignals = getWaveEligibleFreshBuySignals(idx, full, meta, strategy, rawSignals);
+    if (!evidence.freshBuySignals.length) return fail('no-fresh-buy-signal');
+
+    const postEvent = getPostEventBuyScoreContext(idx, full, state.indicators, previous.triggerDay, strategy,
+        { buySignalResetDay: meta?.buySignalResetDay });
+    evidence.postEventScore = Number(postEvent?.score) || 0;
+    evidence.postEventScoreSignals = (postEvent?.signals || []).map(signal => ({ ...signal }));
+    evidence.scoreGroupCount = evidence.postEventScoreSignals.length;
+    if (evidence.postEventScore < minimumPostEventScore) return fail('insufficient-post-event-score');
+    if (evidence.scoreGroupCount < minimumScoreGroups) return fail('insufficient-score-groups');
+
+    const pivot = findConfirmedPivotLow(full, idx, 120, 2);
+    const pivotDay = pivot?.day != null && Number.isFinite(Number(pivot.day)) ? Number(pivot.day) : null;
+    const pivotValue = pivot?.value != null && Number.isFinite(Number(pivot.value)) ? Number(pivot.value) : null;
+    evidence.pivot = { day: pivotDay, value: pivotValue };
+    if (pivotDay == null || pivotValue == null || pivotDay <= eventDay || pivotValue <= 0 || pivotValue >= close) {
+        return fail('no-new-confirmed-pivot');
+    }
+
+    const entryMeta = { ...meta, windowScore: evidence.postEventScore, windowScoreSignals: evidence.postEventScoreSignals };
+    const qualification = getWaveRegimeQualification(idx, full, entryMeta, decisionContext.waveContext, rawSignals, strategy);
+    if (isWaveEntryRegimeQualified(decisionContext.waveContext, qualification) !== true) return fail('entry-regime-not-qualified');
+
+    const defense = getWaveEntryDefenseContext(idx, full, decisionContext.waveContext, rawSignals, strategy, { freshEventRecovery: true });
+    evidence.defense = {
+        localDefense: defense?.localDefense ?? null,
+        hardDefense: defense?.hardDefense ?? null,
+        entryDefense: defense?.entryDefense ?? null,
+        entryDefenseSource: defense?.entryDefenseSource || '',
+        supportSource: defense?.supportSource || '',
+        distanceRatio: defense?.distanceRatio ?? null,
+        maximumDistanceRatio: defense?.maximumDistanceRatio ?? null,
+        acceptable: defense?.acceptable === true
+    };
+    if (defense?.acceptable !== true) return fail('defense-not-acceptable');
+    if (defense.localDefense !== signalLow || defense.hardDefense !== signalLow
+        || defense.supportSource !== 'event-recovery-signal-low') return fail('defense-not-current-signal-low');
+
+    const signalMeta = meta || {};
+    const exitStateCode = decisionContext?.exit != null ? getExitStateCode(decisionContext.exit) : EXIT_STATE.NONE;
+    const positionCapLimit = Number.isFinite(decisionContext?.positionCap?.limit)
+        ? Number(decisionContext.positionCap.limit) : null;
+    const marketCap = getMarketIncreaseCap(decisionContext?.market, decisionContext?.targetStrength?.tier);
+    const marketCapValue = marketCap != null && Number.isFinite(Number(marketCap)) ? Number(marketCap) : null;
+    const priceBreakInvalidations = getTodaySignalInvalidations(signalMeta, 'price-break');
+    const risk = {
+        inCooldown: !!signalMeta.inCooldown,
+        exitSignals: Array.isArray(signalMeta.exitSignals) ? signalMeta.exitSignals.slice() : [],
+        warningSignals: Array.isArray(signalMeta.warningSignals) ? signalMeta.warningSignals.slice() : [],
+        priceBreakInvalidations: priceBreakInvalidations.length,
+        blockingSignals: rawSignals.filter(signal => (config.blockingSignals || ['W2', 'W3']).includes(signal)),
+        exitStateCode,
+        exitBlocked: decisionContext?.exit != null && exitStateCode !== EXIT_STATE.NONE,
+        positionCapLimit,
+        positionCapBlocked: positionCapLimit != null && positionCapLimit < 30,
+        marketCap: marketCapValue,
+        marketBlocked: marketCapValue != null && marketCapValue < 30
+    };
+    evidence.risk = risk;
+    evidence.riskCleared = !risk.inCooldown && risk.exitSignals.length === 0 && risk.warningSignals.length === 0
+        && risk.priceBreakInvalidations === 0 && risk.blockingSignals.length === 0 && !risk.exitBlocked
+        && !risk.positionCapBlocked && !risk.marketBlocked;
+    if (!evidence.riskCleared) return fail('risk-blocked');
+
+    const entryPosition = Math.min(Number(targetPosition), 30);
+    evidence.applied = true;
+    evidence.reason = 'released';
+    evidence.entryPosition = entryPosition;
+    evidence.targetPosition = entryPosition;
+    const record = {
+        ...original,
+        active: false,
+        status: 'released',
+        reentryRoute: 'mature-profit-stale-reset',
+        resolvedDay: idx,
+        resolvedDate: item.date || '',
+        recoveryPending: false,
+        recoveryHoldRemaining: 0,
+        allowRecoveryIncrease: true,
+        targetPosition: entryPosition,
+        postEventScore: evidence.postEventScore,
+        postEventScoreSignals: evidence.postEventScoreSignals,
+        matureProfitStaleReset: evidence
+    };
+    return { record, evidence };
+}
+
 function getWaveRejectionProtectionContext(idx, full, meta, prevPos, targetPosition, strategy = STRATEGY, decisionContext = {}) {
     const original = getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetPosition, strategy, decisionContext);
     const config = strategy.waveRejectionProtection;
     const rule = config?.delayedPullbackRecovery;
+    const staleResetRule = config?.matureProfitStaleReset;
+    const staleReset = staleResetRule
+        ? getWaveMatureProfitStaleResetContext(idx, full, meta, prevPos, targetPosition, strategy, decisionContext, original)
+        : null;
+    if (staleReset?.record) return { ...staleReset.record, matureProfitStaleReset: staleReset.evidence };
+    const withStaleReset = result => staleReset ? { ...result, matureProfitStaleReset: staleReset.evidence } : result;
     if (!rule || original.entryDayVeto || decisionContext.isCriticalExit || original.targetPosition > 0 || prevPos !== 0
         || state.strategy !== '波段抄底型' || state.mode !== 'stock' || state.period !== 'daily'
-        || decisionContext.waveContext?.regime !== 'up' || !Array.isArray(state.indicators?.ma?.[20])) return original;
+        || decisionContext.waveContext?.regime !== 'up' || !Array.isArray(state.indicators?.ma?.[20])) return withStaleReset(original);
     const previous = full[idx - 1]?._decision?.waveRejectionProtection;
     const touches = [];
     for (let day = idx - 1; day >= Math.max(1, idx - rule.confirmationDays); day--) {
@@ -163,11 +321,11 @@ function getWaveRejectionProtectionContext(idx, full, meta, prevPos, targetPosit
         regime: decisionContext.waveContext?.regime, requestedPosition: targetPosition, blocked,
         defenseAcceptable: defense.acceptable, originalStatus: original.status, touches,
         minimumLockDays: Math.max(2, Number(config.minimumLockTradingDays) || 2), windowDays: strategy.windowDays });
-    if (!recovery) return original;
-    return { ...original, active: false, status: 'recovery_started', reentryRoute: 'original-recovery',
+    if (!recovery) return withStaleReset(original);
+    return withStaleReset({ ...original, active: false, status: 'recovery_started', reentryRoute: 'original-recovery',
         resolvedDay: idx, resolvedDate: full[idx].date, recoveryPending: false,
         recoveryHoldRemaining: Math.max(0, Number(config.recoveryHoldTradingDays) || 0),
-        allowRecoveryIncrease: true, targetPosition: recovery.targetPosition, delayedPullback: recovery };
+        allowRecoveryIncrease: true, targetPosition: recovery.targetPosition, delayedPullback: recovery });
 }
 
 function isValidWavePendingBreakRecord(protection) {

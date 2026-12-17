@@ -45,6 +45,7 @@ function getStockDecisionSummary(meta, decision) {
     const isStructureHardBreak = waveRejection.eventType === 'structure_hard_break';
     const isFirstEntryPressure = waveRejection.eventType === 'entry_day_pressure_rejection';
     const isMA5ProfitExit = !!waveRejection.ma5ProfitExit;
+    const isMatureProfitStaleReset = waveRejection.reentryRoute === 'mature-profit-stale-reset';
     const isHardInvalidationProtection = isSignalHardInvalidation || isStructureHardBreak || waveRejection.eventType === 'fresh_entry_hard_break';
     const waveEvidence = getWaveEventEvidenceText(waveRejection);
     const waveB6TrendAdd = decision?.waveB6TrendAdd || { eligible: false, applied: false };
@@ -209,7 +210,7 @@ function getStockDecisionSummary(meta, decision) {
             : `${waveRejection.triggerDate || '此前'}的风险事件仍在局部保护期；${recoveryState}，事件前旧积分不立即触发回补，当前保持${position}%防守仓位`;
     } else if (!hasCriticalExit && waveRejection.status === 'released') {
         event = 'rejection-recovering';
-        stateLabel = waveRejection.reentryRoute === 'new-entry' && position > 0 ? '新一轮建仓' : '风险解除';
+        stateLabel = (waveRejection.reentryRoute === 'new-entry' || isMatureProfitStaleReset) && position > 0 ? '新一轮建仓' : '风险解除';
         if (position <= 0) { stateLabel = '恢复待确认'; observation = '继续观察'; }
         else observation = '继续持有';
         let recoveryText = `当前已收复事件高点${formatPriceLevel(Number(waveRejection.triggerHigh))}且事件后的新信号仍有效`;
@@ -217,6 +218,9 @@ function getStockDecisionSummary(meta, decision) {
             recoveryText = `事件后新出现${(waveRejection.freshPullbackSignals || []).map(getUserSignalText).join('、') || '有效回踩企稳'}，并站上未下行的MA${Number(waveRejection.pullbackMovingAveragePeriod) || 20}`;
         } else if (waveRejection.strongFreshRecovery) {
             recoveryText = `事件后新积分已达到${Number(waveRejection.postEventScore) || 0}/${Number(waveRejection.minimumPostEventScore) || Number(STRATEGY?.buyThreshold) || 4}，且来自${(waveRejection.postEventScoreSignals || []).length}个独立计分组`;
+        } else if (isMatureProfitStaleReset) {
+            const stale = waveRejection.matureProfitStaleReset || {};
+            recoveryText = `成熟止盈旧事件已超过${Number(stale.minimumEventAgeTradingDays) || 11}个交易日正常恢复窗口，事件后买入积分达到${Number(waveRejection.postEventScore) || Number(stale.postEventScore) || 0}/${Number(stale.minimumPostEventScore) || Number(STRATEGY?.buyThreshold) || 4}且来自${(waveRejection.postEventScoreSignals || stale.postEventScoreSignals || []).length}个独立计分组`;
         } else if (waveRejection.stableRecovery) {
             recoveryText = `当前收盘已站回${getWaveRecoveryReference(waveRejection).text}`;
         } else if (isStructureHardBreak || isFirstEntryPressure) {
@@ -224,7 +228,11 @@ function getStockDecisionSummary(meta, decision) {
                 ? `收盘已高于${isStructureHardBreak ? getWaveRecoveryReference(waveRejection).text : '受阻日高点'}，且事件后的新信号仍有效` : '当日恢复检查已通过';
         }
         const originalRoute = waveRejection.eventType === 'mature_profit_rejection' ? '止盈后恢复：' : '原结构恢复：';
-        reason = waveRejection.reentryRoute === 'new-entry'
+        reason = isMatureProfitStaleReset
+            ? (position > 0
+                ? `${recoveryText}，新确认枢轴、当前环境资格与防守距离检查通过，按新一轮建仓建立${position}%试探仓并重新冻结本轮防守位，不要求收复旧止盈参考价`
+                : `${recoveryText}，但尚未通过最终首次建仓检查，当前继续空仓；${decision.waveContext?.mainEvent || '等待本轮入场条件全部满足'}`)
+            : waveRejection.reentryRoute === 'new-entry'
             ? (position > 0
                 ? `${recoveryText}，本轮首次建仓资格和防守距离通过，按新一轮建仓建立${position}%试探仓，不要求收复旧止损位，已重新冻结本轮防守位`
                 : `${recoveryText}，但尚未通过最终首次建仓检查，当前继续空仓；${decision.waveContext?.mainEvent || '等待本轮入场条件全部满足'}`)

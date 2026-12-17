@@ -1585,7 +1585,10 @@ function reconcileWaveRecoveryRequest(idx, full, prevPos, decision, strategy = S
         } };
     }
     // 恢复数量服从最终裁定：未清仓的成熟浮盈回补可保留50%，新一轮持仓仍最多30%。
-    const retainedProfitRecovery = protection.eventType === 'mature_profit_rejection' && prevPos > 0;
+    const matureProfitStaleReset = protection?.reentryRoute === 'mature-profit-stale-reset';
+    const retainedProfitRecovery = !matureProfitStaleReset
+        && protection.eventType === 'mature_profit_rejection'
+        && prevPos > 0;
     const recoveryHoldPosition = retainedProfitRecovery ? position
         : Math.min(position, Math.max(0, Number(strategy.waveRejectionProtection?.recoveryPositionCap) || 30));
     return { ...decision, waveRejectionProtection: {
@@ -1688,7 +1691,9 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
     const ma20 = Number(indicators?.ma?.[20]?.[idx]);
     const previousHigh = Number(full?.[idx - 1]?.high);
     const newTradeEntry = candidate?.waveRejectionProtection?.reentryRoute === 'new-entry';
-    const entryMeta = newTradeEntry ? { ...meta,
+    const matureProfitStaleReset =
+        candidate?.waveRejectionProtection?.reentryRoute === 'mature-profit-stale-reset';
+    const entryMeta = newTradeEntry || matureProfitStaleReset ? { ...meta,
         windowScore: Number(candidate.waveRejectionProtection.postEventScore) || 0,
         windowScoreSignals: candidate.waveRejectionProtection.postEventScoreSignals || []
     } : meta;
@@ -1861,9 +1866,9 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
             && candidate?.waveRejectionProtection?.allowRecoveryIncrease !== false;
         const multiTimeframeProbe = qualification.multiTimeframeProbeQualified;
         const regimeQualified = isWaveEntryRegimeQualified(waveContext, qualification)
-            || (eventRecovery && !newTradeEntry);
+            || (eventRecovery && !newTradeEntry && !matureProfitStaleReset);
         const defense = getWaveEntryDefenseContext(idx, full, waveContext, rawSignals, strategy, {
-            freshEventRecovery: eventRecovery
+            freshEventRecovery: eventRecovery || matureProfitStaleReset
         });
         if (!regimeQualified || !defense.acceptable || waveContext.regime === 'unknown') {
             // 只记录本次普通建仓的实际检查结果，不给展示层另建一套准入规则。
@@ -1890,7 +1895,9 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
         } else {
             const shortRepairEntry = shortRepairEligible && candidate?.wavePositionStage?.previousPosition <= 0;
             const trendEntry = waveContext.regime === 'up' && candidate?.wavePositionStage?.stage === 'trend';
-            const entryPosition = Math.min(position, trendEntry ? 80 : (shortRepairEntry ? 50 : 30));
+            const entryPosition = matureProfitStaleReset
+                ? Math.min(position, 30)
+                : Math.min(position, trendEntry ? 80 : (shortRepairEntry ? 50 : 30));
             position = entryPosition;
             lifecycle = {
                 active: true, entryRegime: waveContext.regime, entrySignals: [...rawSignals],
@@ -1898,8 +1905,13 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
                 entryClose: close, localDefense: defense.localDefense, hardDefense: defense.hardDefense,
                 entryDefense: defense.entryDefense, entryDefenseSource: defense.entryDefenseSource,
                 supportSource: defense.supportSource,
-                entryMode: newTradeEntry ? 'post-stop-new-entry' : (multiTimeframeProbe ? 'multi-timeframe-double-bottom-probe' : 'regime-qualified'),
-                ...(newTradeEntry ? { entryScoreSignals: (candidate.waveRejectionProtection.postEventScoreSignals || []).map(signal => ({ ...signal })) } : {}),
+                entryMode: matureProfitStaleReset
+                    ? 'post-mature-profit-stale-reset'
+                    : newTradeEntry ? 'post-stop-new-entry' : (multiTimeframeProbe ? 'multi-timeframe-double-bottom-probe' : 'regime-qualified'),
+                ...((newTradeEntry || matureProfitStaleReset) ? {
+                    entryScoreSignals: (candidate.waveRejectionProtection.postEventScoreSignals || [])
+                        .map(signal => ({ ...signal }))
+                } : {}),
                 stage: entryPosition >= 80 ? 'trend' : (entryPosition >= 50 ? 'confirmation' : 'entry'), positionLayer: entryPosition, upperObservation: null,
                 breakoutPressure: waveContext.regime === 'range' ? waveContext.boxPressure : null, breakoutRetested: false
             };
@@ -1911,7 +1923,9 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
                 && Number(defense.hardDefense) !== Number(defense.entryDefense)
                 ? `，结构硬防守位${formatPriceLevel(Number(defense.hardDefense))}作为二级失效线`
                 : '';
-            governanceReason = newTradeEntry
+            governanceReason = matureProfitStaleReset
+                ? `成熟止盈旧事件已超过正常恢复窗口，今日新买入信号、事件后积分与当前防守共同达标，建立${entryPosition}%新一轮试探仓并重新冻结防守位`
+                : newTradeEntry
                 ? `止损后新信号独立达标并通过首次建仓检查，建立${entryPosition}%新一轮试探仓，不要求收复旧止损位，重新冻结本轮防守位`
                 : trendEntry
                 ? `上涨环境首次建仓资格与当日趋势证据成立，建议${entryPosition}%仓位并冻结防守位`

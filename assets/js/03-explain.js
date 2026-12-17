@@ -1270,7 +1270,7 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
         if (waveRejection.recoveryQualificationPassed === false) return getWaveOriginalRecoveryNextFocus(waveRejection);
         return `出现新的有效买入信号且风险稳定后，才考虑首次恢复，首次最多30%；若再出现量价分歧或离场信号，继续空仓。`;
     }
-    if (waveRejection?.reentryRoute === 'new-entry' && position > 0) {
+    if (['new-entry', 'mature-profit-stale-reset'].includes(waveRejection?.reentryRoute) && position > 0) {
         const defenseLevel = formatPriceLevel(decision?.waveContext?.lifecycle?.hardDefense);
         return `本轮按新防守位${defenseLevel}管理风险，不沿用旧交易的止损位；完成低仓观察且出现有效确认后才考虑加仓，若新防守失效或出现离场信号则重新评估退出。`;
     }
@@ -1436,7 +1436,7 @@ function formatStockConclusionPosition(code, ctx) {
         case 'rejection-locked': return positionResultCopy('局部保护尚未解除，当前只获准', `保留${position}%`, '，旧积分不能直接回补仓位');
         case 'recovery-pending': return positionResultCopy('本日未获准恢复仓位，', chg());
         case 'rejection-delayed-pullback': return positionResultCopy('跨日回踩确认只恢复最多30%试探仓，不按清仓前的仓位回填；', `当前策略参考仓位为${position}%`);
-        case 'rejection-recovering': return positionResultCopy(waveRejection.reentryRoute === 'new-entry' && previousPosition === 0 && position > 0
+        case 'rejection-recovering': return positionResultCopy(['new-entry', 'mature-profit-stale-reset'].includes(waveRejection.reentryRoute) && previousPosition === 0 && position > 0
                 ? '新交易首次最多30%，按本轮新防守位独立管理风险，' : '风险解除后按分步恢复规则执行，', `当前策略参考仓位为${position}%`);
         case 'expiry-b11-takeover-add': return positionResultCopy('本次', `沿用${position}%确认仓档`, '，原30%轻仓是后续防守的下一档位');
         case 'expiry-b11-takeover-released': return positionResultCopy('本次', `降回${position}%轻仓`, '，保留仍符合观察条件的仓位');
