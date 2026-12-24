@@ -33,7 +33,8 @@ function getStockDecisionSummary(meta, decision) {
     const scoreReady = !!decision?.signalReady || (meta?.windowScore ?? 0) >= (STRATEGY?.buyThreshold ?? Infinity);
     const hasWarning = (meta?.warningSignals || []).length > 0;
     const hasHeatRisk = hasShortTermHeatRisk(meta, null);
-    const hasCriticalExit = position === 0 && ([EXIT_STATE.HARD,EXIT_STATE.STRONG].includes(getDecisionExitStateCode(decision)) || hasDecisionActionFlag(decision,'hard-or-avoid'));
+    const isHighProfitBlowoffExit = isWaveHighProfitBlowoffExitDecision(decision, meta);
+    const hasCriticalExit = !isHighProfitBlowoffExit && position === 0 && ([EXIT_STATE.HARD,EXIT_STATE.STRONG].includes(getDecisionExitStateCode(decision)) || hasDecisionActionFlag(decision,'hard-or-avoid'));
     const waveStructureExit = getWaveStructureExitFact(decision);
     const hasPositionExit = position === 0 && (facts.kind === 'exit' || hasCriticalExit || hasDecisionActionFlag(decision,'exit') || waveStructureExit);
     const directExitSignals = meta?.exitSignals || [];
@@ -158,7 +159,11 @@ function getStockDecisionSummary(meta, decision) {
         event = ({ signal_hard_invalidation:'rejection-signal-hard-invalidation', fresh_entry_hard_break:'rejection-fresh-entry-hard-break', fresh_entry_failure:'rejection-fresh-entry-failure', fresh_entry_downside_failure:'rejection-fresh-entry-downside', structure_hard_break:'rejection-structure-hard-break' })[waveRejection.eventType] || 'rejection-triggered';
         stateLabel = isStructureHardBreak ? '结构破位离场' : (isSignalHardInvalidation ? '信号硬失效' : (isFreshEntryFailure ? (position === 0 ? '新仓失败离场' : (waveRejection.eventType === 'fresh_entry_downside_failure' ? '新仓下跌防守' : '新仓压力防守')) : '冲高回落止盈'));
         const riskChange = formatPositionChangeClause(previousPosition, position, '仓位');
-        if (isMA5ProfitExit && position === 0) {
+        const blowoffExit = decision?.waveHighProfitBlowoffExit || waveRejection.highProfitBlowoffExit;
+        if (blowoffExit?.applied && position === 0) {
+            stateLabel = '冲高回落止盈';
+            reason = `${blowoffExit.reason}，当前${riskChange}`;
+        } else if (isMA5ProfitExit && position === 0) {
             stateLabel = '5日线止盈离场';
             reason = `${waveEvidence}，本轮持仓仍有浮盈，当前${riskChange}止盈`;
         } else if (isSignalHardInvalidation) {

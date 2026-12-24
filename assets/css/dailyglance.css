@@ -1041,9 +1041,36 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
     }
     .dailyglance-app .mobile-chart-meta small { color: var(--text-dim); font-size: var(--text-sm); font-weight: 400; }
     .dailyglance-app .compact-chart-readout:not([hidden]) {
-        order: 4; width: calc(100% - var(--space-3) * 2); min-height: 44px; margin: 0 var(--space-3);
+        order: 4; width: calc(100% - var(--space-3) * 2); min-height: 44px; margin: 0 var(--space-3) var(--space-2);
         display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
         font-size: var(--text-md); line-height: 1.5; color: var(--text-main);
+    }
+    /* 44px 触控区保留在按钮盒内，可见描边收进 32px 并与图旁读数同字号居中。 */
+    .dailyglance-app .compact-chart-readout .compact-latest-button {
+        position: relative;
+        isolation: isolate;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 0 var(--space-2);
+        border: 0;
+        background: transparent;
+        color: var(--blue-text);
+        font-size: var(--text-md);
+        font-weight: 600;
+        line-height: 1;
+        white-space: nowrap;
+    }
+    .dailyglance-app .compact-chart-readout .compact-latest-button[hidden] { display: none; }
+    .dailyglance-app .compact-chart-readout .compact-latest-button::before {
+        content: '';
+        position: absolute;
+        inset: 6px 0;
+        z-index: -1;
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-sm);
+        background: var(--inner-bg);
     }
     .dailyglance-app .compact-watchlist-empty { flex: 1; align-self: center; color: var(--text-dim); }
     .dailyglance-app .compact-watchlist-picker[hidden] { display: none; }

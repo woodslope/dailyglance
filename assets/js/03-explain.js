@@ -190,10 +190,16 @@ function evaluateExitSeverity(meta, idx, full, ind, waveContext = null) {
     const strongExitSet = getStrongExitSignals(STRATEGY);
     const strongExitSignals = exits.filter(s => strongExitSet.has(s));
     if (strongExitSignals.length) return createExitState(EXIT_STATE.STRONG, `触发核心破位防守：${strongExitSignals.map(s => getUserSignalText(s)).join('+')}`);
+    const governedWaveStock = waveContext?.inScope && state.strategy === '波段抄底型' && state.mode === 'stock' && state.period === 'daily';
+    if (governedWaveStock && raw.includes('L4')) {
+        if (exits.includes('L5') || (meta.warningSignals || []).includes('L9')) {
+            return createExitState(EXIT_STATE.STRONG, `触发核心破位防守：${getUserSignalText('L4')}`);
+        }
+        return createExitState(EXIT_STATE.REDUCE, '放量跌破20日线，降低仓位防守观察');
+    }
     // L7/L8 从不出现在任何策略的 exitSignals 配置里，此处只列可达的普通离场信号。
     if (exits.some(s => ['L1', 'L2', 'L3', 'L5', 'L6'].includes(s)) || (meta.warningSignals || []).length) return createExitState(EXIT_STATE.REDUCE, '短线动能转弱或过热，适合降低仓位等待结构确认');
     if (meta.windowSignals && full[idx]?.close < ind.ma?.[5]?.[idx]) {
-        const governedWaveStock = waveContext?.inScope && state.strategy === '波段抄底型' && state.mode === 'stock' && state.period === 'daily';
         // 近两日防守读取实际事件，不让窗口内较早的同类离场信号遮住新事件。
         const hasRecentExit = governedWaveStock
             ? [idx - 1, idx - 2].some(day => (full[day]?._signals || []).some(signal =>
@@ -480,6 +486,15 @@ function getRiskCoefficientText(risk = {}) {
     return `风险最高允许${cap}%${evidence.length ? `（${evidence.join('、')}）` : ''}`;
 }
 
+function isWaveHighProfitBlowoffExitDecision(decision, meta = null) {
+    const blowoff = decision?.waveHighProfitBlowoffExit?.applied === true
+        || !!decision?.waveRejectionProtection?.highProfitBlowoffExit;
+    if (!blowoff) return false;
+    if (hasSignalStateFlag(meta, 'unconditional')) return false;
+    const strongSet = getStrongExitSignals(STRATEGY);
+    return !(meta?.exitSignals || []).some(signal => strongSet.has(signal));
+}
+
 // 先读事件事实；只有缺少事件类型的旧记录才兼容已知的完整句式。
 function getWaveStructureExitFact(decision) {
     const wave = decision?.waveContext, event = decision?.waveRejectionProtection;
@@ -567,9 +582,14 @@ function getStockPositionChangeDetails(meta, decision, signalCause, previousPosi
     }
 
     const referenceTarget = Number.isFinite(basePosition) ? basePosition : Math.max(previousPosition, position);
-    const isCriticalExit = position === 0 && ([EXIT_STATE.HARD, EXIT_STATE.STRONG].includes(getDecisionExitStateCode(decision))
+    const isHighProfitBlowoffExit = !isIndex && isWaveHighProfitBlowoffExitDecision(decision, meta);
+    const isCriticalExit = !isHighProfitBlowoffExit && position === 0 && ([EXIT_STATE.HARD, EXIT_STATE.STRONG].includes(getDecisionExitStateCode(decision))
         || hasDecisionActionFlag(decision, 'hard-or-avoid'));
-    if (isCriticalExit) {
+    if (isHighProfitBlowoffExit) {
+        hasLimiter = true;
+        path.length = 0;
+        path.push(`高浮盈放量冲高回落止盈规则优先锁定利润，${currentPositionLabel}直接归零`);
+    } else if (isCriticalExit) {
         hasLimiter = true;
         path.length = 0;
         const scoreCleared = [EXIT_STATE.HARD, EXIT_STATE.STRONG].includes(getDecisionExitStateCode(decision))
@@ -1223,7 +1243,8 @@ function getStockNextFocus(meta, decision, position, hasWarning) {
     const stopText = stop === '--' ? '防守位' : `防守位${stop}`;
     const waveEntryBlocked = getWaveEntryBlockText(decision);
     const waveStructureExit = getWaveStructureExitFact(decision);
-    const strongExit = [EXIT_STATE.STRONG,EXIT_STATE.HARD].includes(getDecisionExitStateCode(decision));
+    const strongExit = !isWaveHighProfitBlowoffExitDecision(decision, meta)
+        && [EXIT_STATE.STRONG,EXIT_STATE.HARD].includes(getDecisionExitStateCode(decision));
     if (strongExit || meta?.inCooldown) {
         const timing = strongExit ? getStrongExitCooldownText(meta) : getCooldownProgress(meta).label;
         if (position === 0 && hasUnresolvedWaveFlatExitProtection(waveRejection)) {

@@ -8,6 +8,7 @@ function calculateBacktestSummary(full, options = {}) {
     const costRate = options.costRate ?? 0.001;
     const startIdx = Math.max(1, options.startIdx ?? 60);
     const delayBars = Math.max(1, Number(options.delayBars) || 1);
+    const executionPriceMode = options.executionPriceMode === 'next-open' ? 'next-open' : 'close';
     const minimumTradesForWinRate = Math.max(1, Number(options.minimumTradesForWinRate) || 30);
     const hasReplayBars = full.length > startIdx;
     let capital = initialCapital, peakCapital = initialCapital, maxDrawdown = 0;
@@ -27,61 +28,199 @@ function calculateBacktestSummary(full, options = {}) {
     let entryCapital = 0, winCount = 0, totalTrades = 0;
     const trades = [], closedTradeReturns = [];
 
-    for(let i = startIdx; i < full.length; i++) {
-        const item = full[i], prev = full[i-1], decision = item?._decision;
-        if (!item || !prev || !decision) continue;
+    const isLockedLimitBar = (bar, prevBar, direction) => {
+        const open = Number(bar?.open), high = Number(bar?.high), low = Number(bar?.low);
+        const close = Number(bar?.close), prevClose = Number(prevBar?.close);
+        if (![open, high, low, close, prevClose].every(Number.isFinite) || prevClose <= 0 || high !== low) return false;
+        const moveRatio = (close - prevClose) / prevClose;
+        return direction > 0 ? moveRatio >= 0.045 : moveRatio <= -0.045;
+    };
 
-        if (prevAdv > 0) {
-            const dailyRet = (item.close - prev.close) / prev.close;
-            capital = capital * (1 + dailyRet * (prevAdv / 100));
-        }
-        if (prev.close > 0) benchmarkCapital *= 1 + ((item.close - prev.close) / prev.close);
+    if (executionPriceMode === 'next-open') {
+        let pendingOrder = null;
+        for (let i = startIdx; i < full.length; i++) {
+            const item = full[i], prev = full[i - 1], decision = item?._decision;
+            if (!item || !prev || !decision) continue;
 
-        if(capital > peakCapital) peakCapital = capital;
-        const dd = (peakCapital - capital) / peakCapital;
-        if(dd > maxDrawdown) maxDrawdown = dd;
-        if(benchmarkCapital > benchmarkPeak) benchmarkPeak = benchmarkCapital;
-        const benchmarkDd = (benchmarkPeak - benchmarkCapital) / benchmarkPeak;
-        if(benchmarkDd > benchmarkMaxDrawdown) benchmarkMaxDrawdown = benchmarkDd;
-
-        const effective = effectiveDecision(i);
-        const effectivePosition = effective.decision?.position || 0;
-        if (effectivePosition !== prevAdv) {
-            const turnover = Math.abs(effectivePosition - prevAdv) / 100;
-            const capitalBeforeCost = capital;
-            const cost = capital * turnover * costRate;
-            if (cost > 0) capital -= cost;
-
-            trades.push({
-                signalDate: full[effective.signalIndex]?.date || '',
-                executionDate: item.date,
-                action: effective.decision?.simpleAction || '仓位调整',
-                posFrom: prevAdv,
-                posTo: effectivePosition,
-                price: item.close,
-                cost
-            });
-
-            if (prevAdv === 0 && effectivePosition > 0) {
-                entryCapital = capitalBeforeCost;
-            } else if (effectivePosition === 0 && prevAdv > 0) {
-                if (carriedPositionOpen) {
-                    carriedPositionOpen = false;
-                    carriedPositionClosed = true;
-                } else if (entryCapital > 0) {
-                    totalTrades++;
-                    const tradeRet = (capital - entryCapital) / entryCapital;
-                    closedTradeReturns.push(tradeRet);
-                    if (tradeRet > 0) winCount++;
-                }
-                entryCapital = 0;
+            const effective = effectiveDecision(i);
+            const targetPosition = effective.decision?.position ?? prevAdv;
+            if (!pendingOrder && targetPosition !== prevAdv) {
+                pendingOrder = {
+                    signalIndex: effective.signalIndex,
+                    signalDate: full[effective.signalIndex]?.date || '',
+                    action: effective.decision?.simpleAction || '仓位调整',
+                    targetPosition
+                };
+            } else if (pendingOrder && targetPosition !== pendingOrder.targetPosition) {
+                pendingOrder = targetPosition === prevAdv ? null : {
+                    signalIndex: effective.signalIndex,
+                    signalDate: full[effective.signalIndex]?.date || '',
+                    action: effective.decision?.simpleAction || '仓位调整',
+                    targetPosition
+                };
             }
 
-            if(capital > peakCapital) peakCapital = capital;
-            const postCostDd = (peakCapital - capital) / peakCapital;
-            if(postCostDd > maxDrawdown) maxDrawdown = postCostDd;
+            const hasValidOpen = Number.isFinite(Number(item.open)) && Number(item.open) > 0 && Number(prev.close) > 0;
+            if (hasValidOpen) {
+                const overnightRet = (Number(item.open) - Number(prev.close)) / Number(prev.close);
+                if (prevAdv > 0) capital *= 1 + overnightRet * (prevAdv / 100);
+                benchmarkCapital *= 1 + overnightRet;
+                if (capital > peakCapital) peakCapital = capital;
+                const openDd = (peakCapital - capital) / peakCapital;
+                if (openDd > maxDrawdown) maxDrawdown = openDd;
+                if (benchmarkCapital > benchmarkPeak) benchmarkPeak = benchmarkCapital;
+                const benchOpenDd = (benchmarkPeak - benchmarkCapital) / benchmarkPeak;
+                if (benchOpenDd > benchmarkMaxDrawdown) benchmarkMaxDrawdown = benchOpenDd;
+
+                if (pendingOrder && pendingOrder.targetPosition !== prevAdv) {
+                    const direction = pendingOrder.targetPosition - prevAdv;
+                    if (!isLockedLimitBar(item, prev, direction)) {
+                        const effectivePosition = pendingOrder.targetPosition;
+                        const turnover = Math.abs(effectivePosition - prevAdv) / 100;
+                        const capitalBeforeCost = capital;
+                        const cost = capital * turnover * costRate;
+                        if (cost > 0) capital -= cost;
+
+                        trades.push({
+                            signalDate: pendingOrder.signalDate,
+                            executionDate: item.date,
+                            action: pendingOrder.action,
+                            posFrom: prevAdv,
+                            posTo: effectivePosition,
+                            price: Number(item.open),
+                            cost
+                        });
+
+                        if (prevAdv === 0 && effectivePosition > 0) {
+                            entryCapital = capitalBeforeCost;
+                        } else if (effectivePosition === 0 && prevAdv > 0) {
+                            if (carriedPositionOpen) {
+                                carriedPositionOpen = false;
+                                carriedPositionClosed = true;
+                            } else if (entryCapital > 0) {
+                                totalTrades++;
+                                const tradeRet = (capital - entryCapital) / entryCapital;
+                                closedTradeReturns.push(tradeRet);
+                                if (tradeRet > 0) winCount++;
+                            }
+                            entryCapital = 0;
+                        }
+
+                        if (capital > peakCapital) peakCapital = capital;
+                        const postCostDd = (peakCapital - capital) / peakCapital;
+                        if (postCostDd > maxDrawdown) maxDrawdown = postCostDd;
+                        prevAdv = effectivePosition;
+                        pendingOrder = null;
+                    }
+                }
+
+                const intradayRet = (Number(item.close) - Number(item.open)) / Number(item.open);
+                if (prevAdv > 0) capital *= 1 + intradayRet * (prevAdv / 100);
+                benchmarkCapital *= 1 + intradayRet;
+            } else {
+                if (prevAdv > 0 && Number(prev.close) > 0) {
+                    const dailyRet = (item.close - prev.close) / prev.close;
+                    capital *= 1 + dailyRet * (prevAdv / 100);
+                }
+                if (prev.close > 0) benchmarkCapital *= 1 + ((item.close - prev.close) / prev.close);
+                if (pendingOrder && pendingOrder.targetPosition !== prevAdv) {
+                    const effectivePosition = pendingOrder.targetPosition;
+                    const turnover = Math.abs(effectivePosition - prevAdv) / 100;
+                    const capitalBeforeCost = capital;
+                    const cost = capital * turnover * costRate;
+                    if (cost > 0) capital -= cost;
+                    trades.push({
+                        signalDate: pendingOrder.signalDate,
+                        executionDate: item.date,
+                        action: pendingOrder.action,
+                        posFrom: prevAdv,
+                        posTo: effectivePosition,
+                        price: item.close,
+                        cost
+                    });
+                    if (prevAdv === 0 && effectivePosition > 0) {
+                        entryCapital = capitalBeforeCost;
+                    } else if (effectivePosition === 0 && prevAdv > 0) {
+                        if (carriedPositionOpen) {
+                            carriedPositionOpen = false;
+                            carriedPositionClosed = true;
+                        } else if (entryCapital > 0) {
+                            totalTrades++;
+                            const tradeRet = (capital - entryCapital) / entryCapital;
+                            closedTradeReturns.push(tradeRet);
+                            if (tradeRet > 0) winCount++;
+                        }
+                        entryCapital = 0;
+                    }
+                    prevAdv = effectivePosition;
+                    pendingOrder = null;
+                }
+            }
+
+            if (capital > peakCapital) peakCapital = capital;
+            const dd = (peakCapital - capital) / peakCapital;
+            if (dd > maxDrawdown) maxDrawdown = dd;
+            if (benchmarkCapital > benchmarkPeak) benchmarkPeak = benchmarkCapital;
+            const benchmarkDd = (benchmarkPeak - benchmarkCapital) / benchmarkPeak;
+            if (benchmarkDd > benchmarkMaxDrawdown) benchmarkMaxDrawdown = benchmarkDd;
         }
-        prevAdv = effectivePosition;
+    } else {
+        for(let i = startIdx; i < full.length; i++) {
+            const item = full[i], prev = full[i-1], decision = item?._decision;
+            if (!item || !prev || !decision) continue;
+
+            if (prevAdv > 0) {
+                const dailyRet = (item.close - prev.close) / prev.close;
+                capital = capital * (1 + dailyRet * (prevAdv / 100));
+            }
+            if (prev.close > 0) benchmarkCapital *= 1 + ((item.close - prev.close) / prev.close);
+
+            if(capital > peakCapital) peakCapital = capital;
+            const dd = (peakCapital - capital) / peakCapital;
+            if(dd > maxDrawdown) maxDrawdown = dd;
+            if(benchmarkCapital > benchmarkPeak) benchmarkPeak = benchmarkCapital;
+            const benchmarkDd = (benchmarkPeak - benchmarkCapital) / benchmarkPeak;
+            if(benchmarkDd > benchmarkMaxDrawdown) benchmarkMaxDrawdown = benchmarkDd;
+
+            const effective = effectiveDecision(i);
+            const effectivePosition = effective.decision?.position || 0;
+            if (effectivePosition !== prevAdv) {
+                const turnover = Math.abs(effectivePosition - prevAdv) / 100;
+                const capitalBeforeCost = capital;
+                const cost = capital * turnover * costRate;
+                if (cost > 0) capital -= cost;
+
+                trades.push({
+                    signalDate: full[effective.signalIndex]?.date || '',
+                    executionDate: item.date,
+                    action: effective.decision?.simpleAction || '仓位调整',
+                    posFrom: prevAdv,
+                    posTo: effectivePosition,
+                    price: item.close,
+                    cost
+                });
+
+                if (prevAdv === 0 && effectivePosition > 0) {
+                    entryCapital = capitalBeforeCost;
+                } else if (effectivePosition === 0 && prevAdv > 0) {
+                    if (carriedPositionOpen) {
+                        carriedPositionOpen = false;
+                        carriedPositionClosed = true;
+                    } else if (entryCapital > 0) {
+                        totalTrades++;
+                        const tradeRet = (capital - entryCapital) / entryCapital;
+                        closedTradeReturns.push(tradeRet);
+                        if (tradeRet > 0) winCount++;
+                    }
+                    entryCapital = 0;
+                }
+
+                if(capital > peakCapital) peakCapital = capital;
+                const postCostDd = (peakCapital - capital) / peakCapital;
+                if(postCostDd > maxDrawdown) maxDrawdown = postCostDd;
+            }
+            prevAdv = effectivePosition;
+        }
     }
 
     const strategyReturn = (capital - initialCapital) / initialCapital * 100;
@@ -105,6 +244,7 @@ function calculateBacktestSummary(full, options = {}) {
         closedTradeReturns,
         costRate,
         delayBars,
+        executionPriceMode,
         startIdx,
         sampleDays: Math.max(0, full.length - startIdx),
         startDate: full[startIdx]?.date || '',
@@ -116,8 +256,8 @@ function calculateBacktestSummary(full, options = {}) {
 async function runBacktest() {
     if(state.mode !== 'stock' || !state.id) return customAlert("请先选择并查看一只具体的股票后再运行回测。");
     
-    const full = state.rawData[state.id]; 
-    if(!full || full.length < 100) return customAlert("历史数据不足，无法生成可信的历史回放。");
+    const confirmedFull = state.rawData[state.id]; 
+    if(!confirmedFull || confirmedFull.length < 100) return customAlert("历史数据不足，无法生成可信的历史回放。");
     
     const prevPeriod = state.period; 
     showLoading("正在生成历史回放...");
@@ -130,8 +270,20 @@ async function runBacktest() {
         
         await ensureCurrentCalculation();
         await new Promise(r => setTimeout(r, 100)); 
+        const activeDaily = typeof getActiveData === 'function' ? getActiveData() : confirmedFull;
+        const replaySeries = (Array.isArray(activeDaily) && activeDaily.length >= confirmedFull.length)
+            ? activeDaily.filter(bar => bar && !bar._isLive)
+            : confirmedFull;
+        const full = replaySeries.length >= 100 && replaySeries.every(bar => bar?._decision)
+            ? replaySeries
+            : confirmedFull;
         
-        const summary = calculateBacktestSummary(full, { startIdx: 60, costRate: 0.001, delayBars: 1 });
+        const summary = calculateBacktestSummary(full, {
+            startIdx: 60,
+            costRate: 0.001,
+            delayBars: 1,
+            executionPriceMode: 'next-open'
+        });
         const { ret, benchmarkRet, excessRet, winRate, maxDrawdown: md, benchmarkMaxDrawdown, winCount, totalTrades, trades } = summary;
         
         hideLoading();
@@ -157,7 +309,7 @@ async function runBacktest() {
                 历史回放: ${state.stockId}
             </div>
             <div class="text-dim backtest-report-meta">
-                基于「${state.strategy}」${summary.startDate} 至 ${summary.endDate} 的 ${summary.sampleDays} 根日线；信号确认后延迟 ${summary.delayBars} 根日K执行，单边成本 ${(summary.costRate * 100).toFixed(2)}%
+                基于「${state.strategy}」${summary.startDate} 至 ${summary.endDate} 的 ${summary.sampleDays} 根日线；信号确认后按次一交易日开盘价模拟调仓（一字涨跌停顺延），单边成本 ${(summary.costRate * 100).toFixed(2)}%
             </div>
             <div class="backtest-metric-grid">
                 <div class="terminal-block backtest-metric-card">
@@ -187,7 +339,7 @@ async function runBacktest() {
             </div>
             ${tradeListHtml}
             <div class="text-dim backtest-boundary-note">
-                注：收益按实际仓位比例滚动计算，买入持有基准按同区间满仓持有并计入一次入场成本。${summary.initialPosition > 0 ? `期初承接 ${summary.initialPosition}% 仓位，以区间前一根收盘价为基准，已扣除 ${summary.initialPositionCost.toFixed(2)} 元入场成本；该笔跨区间持仓的收益计入区间收益，但不计入完整交易和胜率。` : '区间从空仓开始。'}完整交易盈亏包含建仓、调仓和清仓成本。未完整模拟涨跌停无法成交、盘中滑点、冲击成本和 T+1 约束。日线主图上的 B、S 和“加/减”标在模型作出决策的当天，对应记录里的“信号”日期。“执行”是回放模拟调仓的日期，不是账户实际成交记录。
+                注：收益按实际仓位比例滚动计算，买入持有基准按同区间满仓持有并计入一次入场成本。${summary.initialPosition > 0 ? `期初承接 ${summary.initialPosition}% 仓位，以区间前一根收盘价为基准，已扣除 ${summary.initialPositionCost.toFixed(2)} 元入场成本；该笔跨区间持仓的收益计入区间收益，但不计入完整交易和胜率。` : '区间从空仓开始。'}完整交易盈亏包含建仓、调仓和清仓成本。未完整模拟涨跌停无法成交、盘中滑点、冲击成本和 T+1 约束。日线主图上的 B、S 和“+/−”标在模型作出决策的当天，对应记录里的“信号”日期。“执行”是回放模拟调仓的日期，不是账户实际成交记录。
             </div>
         `;
         
@@ -688,20 +840,33 @@ let sidebarRealtimeBatchSeq = 0;
 function getWatchlistNoviceActionText(decision) {
     if (!decision) return '';
     const action = decision.simpleAction || '';
-    const position = decision.position ?? 0;
+    const position = Number(decision.position) || 0;
+    const prevAdv = Number.isFinite(Number(decision.prevAdv)) ? Number(decision.prevAdv) : null;
     const exitLevel = decision.exit?.level || '无明确离场';
     const riskFlags = decision.risk?.flags || [];
+    const isProfitTakeExit = position === 0 && (decision.waveHighProfitBlowoffExit?.applied === true
+        || (decision.waveRejectionProtection?.eventType === 'mature_profit_rejection'
+            && decision.waveRejectionProtection?.status === 'triggered'));
+    if (isProfitTakeExit) return '止盈离场';
     const hasCriticalExit = ['清仓防守', '强离场'].includes(exitLevel) || ['清仓离场', '执行离场', '规避风险'].includes(action);
-    const scoreReady = !!decision.signalReady || ['积极建仓', '顺势加仓', '积极持有', '顺势抱单'].includes(action);
+
+    if (prevAdv !== null && prevAdv >= 0 && position !== prevAdv) {
+        if (position === 0) return '离场观察';
+        if (prevAdv === 0) return position <= 30 ? '轻仓建仓' : '确认建仓';
+        return position > prevAdv ? '提高仓位' : '降低仓位';
+    }
+    if (['轻仓建仓', '积极建仓'].includes(action)) return position <= 30 ? '轻仓建仓' : '确认建仓';
+    if (['缓慢加仓', '顺势加仓'].includes(action)) return '提高仓位';
+    if (action === '防守减仓') return '降低仓位';
+    if (['清仓离场', '执行离场'].includes(action)) return '离场观察';
 
     if (hasCriticalExit || (position === 0 && action === '规避风险')) {
         return position === 0 ? '空仓观望' : '优先防守';
     }
-    if (position === 0) return '先不碰';
-    if (position <= 30) return action.includes('减仓') ? '降低仓位' : '只适合轻仓';
-    if (scoreReady && position >= 50) return position >= 80 ? '可积极关注' : '可继续观察';
-    if (riskFlags.length || action === '谨慎持有') return '继续持有';
-    return action.includes('加仓') ? '顺势持有' : '继续持有';
+    if (position === 0) return '暂时不买';
+    if (position <= 30) return action === '谨慎持有' || riskFlags.length ? '谨慎持有' : '轻仓观察';
+    if (action === '谨慎持有' || riskFlags.length) return '谨慎持有';
+    return '继续持有';
 }
 
 function buildWatchlistStatus(meta, decision, toneClass) {
@@ -787,10 +952,17 @@ function scheduleWatchlistRender(options = {}) {
     });
 }
 
+function getWatchlistBarSignature(full) {
+    const last = full?.[full.length - 1];
+    if (!last) return '';
+    return `${last.date || ''}|${last.open ?? ''}|${last.high ?? ''}|${last.low ?? ''}|${last.close ?? ''}|${last.vol ?? ''}|${last._isLive ? (last.quoteTime || 'live') : 'confirmed'}`;
+}
+
 function applyWatchlistDecisionSnapshot(code, decision, date, full = null) {
     const status = resolveWatchlistStatus(decision);
     const positionChange = buildWatchlistPositionChange(full);
-    setWatchlistStatusSnapshot(code, { ...status, positionChange, strategy: state.strategy, date: date || '' });
+    const barSig = getWatchlistBarSignature(full);
+    setWatchlistStatusSnapshot(code, { ...status, positionChange, strategy: state.strategy, date: date || '', barSig });
 }
 
 function primeWatchlistStatusSnapshot(code, date) {
@@ -901,15 +1073,48 @@ function* computeWatchlistSnapshotSteps(full, code, sliceMs = 0, canCommit = nul
     localIndicators.rsi = Calcs.rsi(full);
     localIndicators.kdj = Calcs.kdj(full);
 
+    const snapshotId = cacheId || code || '__watchlist_snapshot__';
+    const snapshotStockId = code || cacheId || snapshotId;
     const prevMode = state.mode;
     const prevPeriod = state.period;
+    const prevId = state.id;
+    const prevStockId = state.stockId;
     const prevIndicators = state.indicators;
+    const prevWeeklyData = state.weeklyData;
+    const reusableWeeklySeries = cacheId && state.rawData?.[cacheId] === full
+        ? (prevWeeklyData?.[cacheId] || null)
+        : null;
+    const isolatedWeeklyData = { ...(prevWeeklyData || {}), [snapshotId]: reusableWeeklySeries };
+    const snapshotFacts = { full, cache: new Map() };
+    let prevCalculationFacts = null;
+    const enterSnapshotContext = () => {
+        state.mode = 'stock';
+        state.period = 'daily';
+        state.id = snapshotId;
+        state.stockId = snapshotStockId;
+        state.indicators = localIndicators;
+        state.weeklyData = isolatedWeeklyData;
+        if (typeof activeCalculationFacts !== 'undefined') {
+            prevCalculationFacts = activeCalculationFacts;
+            activeCalculationFacts = snapshotFacts;
+        }
+    };
+    const restoreSnapshotContext = () => {
+        state.mode = prevMode;
+        state.period = prevPeriod;
+        state.id = prevId;
+        state.stockId = prevStockId;
+        state.indicators = prevIndicators;
+        state.weeklyData = prevWeeklyData;
+        if (typeof activeCalculationFacts !== 'undefined') {
+            activeCalculationFacts = prevCalculationFacts;
+            snapshotFacts.policyCache = null;
+        }
+    };
     let prevPos = 0;
 
     try {
-        state.mode = 'stock';
-        state.period = 'daily';
-        state.indicators = localIndicators;
+        enterSnapshotContext();
 
         const tailStartIdx = Math.max(0, full.length - 80);
         const priorDecision = tailStartIdx > 0 ? full[tailStartIdx - 1]?._decision : null;
@@ -930,7 +1135,9 @@ function* computeWatchlistSnapshotSteps(full, code, sliceMs = 0, canCommit = nul
             full[i]._decision = computeDecisionForIndex(i, full, prevPos);
             prevPos = full[i]._decision.position;
             if (sliceMs && performance.now() - sliceStarted >= sliceMs) {
+                restoreSnapshotContext();
                 yield i;
+                enterSnapshotContext();
                 sliceStarted = performance.now();
             }
         }
@@ -940,9 +1147,7 @@ function* computeWatchlistSnapshotSteps(full, code, sliceMs = 0, canCommit = nul
         }
         return full[full.length - 1]?._decision || null;
     } finally {
-        state.mode = prevMode;
-        state.period = prevPeriod;
-        state.indicators = prevIndicators;
+        restoreSnapshotContext();
     }
 }
 
@@ -1063,7 +1268,8 @@ async function refreshWatchlistSignalSnapshots() {
     watchlistSnapshotBatchDepth++;
     try {
         getSupportedWatchlistTargets().forEach(target => {
-            const full = state.rawData[target.secid];
+            const merged = getMergedLiveDailyData(target.secid);
+            const full = merged?.length ? merged : state.rawData[target.secid];
             syncWatchlistSignalSnapshotFast(target.code, full);
         });
     } finally {
@@ -1078,15 +1284,18 @@ function resolveWatchlistRowStatus(stock, statusData, lastDate) {
     if (!statusData?.length && historyCheck?.status === 'insufficient') {
         return { label: '样本不足', detail: `取得 ${historyCheck.sampleCount} 根确认日线，至少需要 30 根才能生成结论。`, toneClass: 'tone-dim' };
     }
-    if (stock._navStatus && stock._navStatus.strategy === state.strategy && stock._navStatus.date === lastDate) {
+    const barSig = getWatchlistBarSignature(statusData);
+    const isStatusFresh = nav => nav && nav.strategy === state.strategy && nav.date === lastDate
+        && (!barSig || !nav.barSig || nav.barSig === barSig);
+    if (isStatusFresh(stock._navStatus)) {
         return stock._navStatus;
     }
     syncWatchlistSignalSnapshotFast(stock.code, statusData);
-    if (stock._navStatus && stock._navStatus.strategy === state.strategy && stock._navStatus.date === lastDate) {
+    if (isStatusFresh(stock._navStatus)) {
         return stock._navStatus;
     }
     const fallback = resolveWatchlistStatus(getLatestDecisionFromData(statusData));
-    const status = { ...fallback, positionChange: buildWatchlistPositionChange(statusData), strategy: state.strategy, date: lastDate };
+    const status = { ...fallback, positionChange: buildWatchlistPositionChange(statusData), strategy: state.strategy, date: lastDate, barSig };
     setWatchlistStatusSnapshot(stock.code, status);
     return status;
 }
@@ -1244,7 +1453,8 @@ async function updateAllWatchlistData(options = {}) {
                     const data = result.rows;
                     if (data && data.length >= 30 && isValidPrice(data[data.length - 1].close, secid)) {
                         setRawData(secid, data);
-                        syncWatchlistSignalSnapshotFast(stock.code, state.rawData[secid] || data);
+                        const snapshotSeries = getMergedLiveDailyData(secid);
+                        syncWatchlistSignalSnapshotFast(stock.code, snapshotSeries?.length ? snapshotSeries : (state.rawData[secid] || data));
                         return {code:stock.code,success:result.verified,applied:true,origin:result.origin,requestStatus:result.requestStatus};
                     }
                     setWatchlistStatusSnapshot(stock.code, { ...WATCHLIST_STATUS_META.pending, action: '数据不足', strategy: batchStrategy, date: data?.[data.length - 1]?.date || '' });
@@ -1255,7 +1465,8 @@ async function updateAllWatchlistData(options = {}) {
                     const cachedData = normalizeConfirmedHistoryData(cached?.data, secid);
                     if (cachedData && cachedData.length >= 30) {
                         setRawData(secid, cachedData);
-                        syncWatchlistSignalSnapshotFast(stock.code, state.rawData[secid] || cachedData);
+                        const snapshotSeries = getMergedLiveDailyData(secid);
+                        syncWatchlistSignalSnapshotFast(stock.code, snapshotSeries?.length ? snapshotSeries : (state.rawData[secid] || cachedData));
                         return {code:stock.code,success:false,applied:true,origin:'cache',requestStatus:'failed'};
                     }
                     setWatchlistStatusSnapshot(stock.code, { ...WATCHLIST_STATUS_META.pending, action: '同步失败', strategy: batchStrategy, date: '' });
@@ -1396,6 +1607,7 @@ function refreshSidebarRealtime() {
         });
 
         const appliedIds = [];
+        const overlayChangedIds = [];
         let activeOverlayChanged = false;
         if (typeof beginLiveOverlayCacheBatch === 'function') beginLiveOverlayCacheBatch();
         try {
@@ -1411,7 +1623,10 @@ function refreshSidebarRealtime() {
                 appliedIds.push(id);
                 // 准入失败移除旧 overlay 时，图表与右侧也必须回到确认历史；纯 quote-only 更新不重绘。
                 const overlayRemoved = hadLiveOverlay && !state.liveBars?.[id];
-                if (id === state.id && (applyResult === 'overlay' || applyResult === 'cached-overlay' || overlayRemoved)) activeOverlayChanged = true;
+                if (applyResult === 'overlay' || applyResult === 'cached-overlay' || overlayRemoved) {
+                    overlayChangedIds.push(id);
+                    if (id === state.id) activeOverlayChanged = true;
+                }
             }
         } finally {
             if (typeof endLiveOverlayCacheBatch === 'function') endLiveOverlayCacheBatch();
@@ -1419,6 +1634,21 @@ function refreshSidebarRealtime() {
 
         if (!appliedIds.length) {
             return { status: 'failed', batchId, expectedCount: ids.length, receivedCount: receivedIds.length, appliedCount: 0 };
+        }
+
+        if (area === 'stock-list' && overlayChangedIds.length) {
+            watchlistSnapshotBatchDepth++;
+            try {
+                overlayChangedIds.forEach(id => {
+                    if (id === state.id) return;
+                    const stock = (state.watchlist || []).find(item => normalizeSecurityTarget(item).secid === id);
+                    if (!stock) return;
+                    const merged = getMergedLiveDailyData(id);
+                    if (merged?.length >= 60) syncWatchlistSignalSnapshotFast(stock.code, merged);
+                });
+            } finally {
+                finishWatchlistSnapshotBatch();
+            }
         }
 
         const status = appliedIds.length === ids.length ? 'full' : 'partial';

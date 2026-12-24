@@ -336,6 +336,36 @@ function isValidWavePendingBreakRecord(protection) {
         && Number.isFinite(protection.entrySignalLow) && protection.entrySignalLow > 0;
 }
 
+function buildWaveRejectionBarSnapshot(idx, bar, entryDay, full, entryClose, extra = {}) {
+    return {
+        triggerDay: idx,
+        triggerDate: bar?.date || '',
+        triggerHigh: Number(bar?.high),
+        triggerLow: Number(bar?.low),
+        triggerClose: Number(bar?.close),
+        ...extra,
+        entryClose,
+        entryDay,
+        entryDate: Number.isInteger(entryDay) ? full?.[entryDay]?.date || '' : ''
+    };
+}
+
+function buildWaveReleasedRecoveryState(previous, idx, date, isStock, newEntry, reentryRoute, sharedEvidence, holdDays, allowRecoveryIncrease, targetPosition) {
+    return {
+        ...previous,
+        active: false,
+        status: 'released',
+        ...(isStock ? { newEntry, reentryRoute } : {}),
+        resolvedDay: idx,
+        resolvedDate: date,
+        ...sharedEvidence,
+        recoveryPending: false,
+        recoveryHoldRemaining: holdDays,
+        allowRecoveryIncrease,
+        targetPosition
+    };
+}
+
 function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetPosition, strategy = STRATEGY, decisionContext = {}) {
     const config = strategy?.waveRejectionProtection;
     const empty = { active: false, status: 'none', targetPosition };
@@ -499,8 +529,8 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
         const sourceRecoveryPosition = pullbackSourcePositions.has(Number(previous.sourcePosition))
             ? Number(previous.sourcePosition)
             : 0;
-        // 结构/信号失效后的恢复只回试探档；不能复用成熟浮盈减仓的原档回补数量。
-        const pullbackRecoveryTarget = signalHardInvalidationPullback
+        // 结构/信号失效或已空仓后的恢复只回试探档；仅未清仓的成熟浮盈减仓保留原档回补数量。
+        const pullbackRecoveryTarget = (signalHardInvalidationPullback || prevPos <= 0)
             ? Math.min(Math.max(0, Number(previous.sourcePosition) || 0), recoveryCap)
             : sourceRecoveryPosition;
         const stockTrendCap = Number(decisionContext.positionCap?.limit);
@@ -526,17 +556,43 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
         const recoveryCloseLevel = Number.isFinite(Number(previous.recoveryCloseLevel))
             ? Number(previous.recoveryCloseLevel)
             : Number(previous.triggerClose);
+        const flatMatureProfit = isStock
+            && previous.eventType === 'mature_profit_rejection'
+            && prevPos <= 0;
+        const flatMatureProfitPriceWindowValid = !flatMatureProfit
+            || (age <= Math.max(1, Number(strategy?.windowDays) || 10)
+                && (!Number.isFinite(Number(item.open)) || close >= Number(item.open)));
+        const effectiveRecoveredRiskHigh = recoveredRiskHigh && flatMatureProfitPriceWindowValid;
         const stableRecovery = age >= Math.max(1, Number(config.minimumLockTradingDays) || 2)
+            && flatMatureProfitPriceWindowValid
             && Number.isFinite(close)
             && close > recoveryCloseLevel;
         const confirmedPostEventRecovery = isStock
-            ? (recoveredRiskHigh && hasFreshPostEventSignal) || stableRecovery || strongFreshRecovery || pullbackRecovery
+            ? (effectiveRecoveredRiskHigh && hasFreshPostEventSignal) || stableRecovery || strongFreshRecovery || pullbackRecovery
             : recoveredRiskHigh || hasFreshPostEventSignal || stableRecovery;
         const reentryRoute = strongFreshRecovery && !pullbackRecovery && prevPos <= 0 ? 'new-entry' : 'original-recovery';
         const canRelease = !entryDayVeto && age >= minimumLockTradingDays
             && !blockedByRiskSignal
             && (!isStock || !recoveryRisk.blocked)
             && confirmedPostEventRecovery;
+        const sharedRecoveryEvidence = {
+            recoveredRiskHigh,
+            hasFreshPostEventSignal,
+            stableRecovery,
+            strongFreshRecovery,
+            pullbackRecovery,
+            ...(isStock ? { recoveryRegime, supportRecoveryRegime } : {}),
+            freshPullbackSignals,
+            pullbackMovingAveragePeriod: pullbackMaPeriod,
+            pullbackMovingAverage: pullbackMa,
+            postEventScore: postEvent.score,
+            postEventScoreSignals: postEvent.signals,
+            minimumPostEventScore,
+            minimumPostEventGroups,
+            marketAllowsRecovery,
+            marketAllowsPullbackRecovery,
+            stockTrendAllowsPullbackRecovery
+        };
         if (!canRelease) {
             return {
                 ...previous,
@@ -549,23 +605,8 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
                 blockedByRiskSignal,
                 blockedByDecision,
                 ...(isStock ? { blockedByPositionCap: recoveryRisk.blockedByPositionCap,
-                    hardInvalidation: recoveryRisk.hardInvalidation, recoveryRegime, supportRecoveryRegime } : {}),
-                recoveredRiskHigh,
-                hasFreshPostEventSignal,
-                stableRecovery,
-                strongFreshRecovery,
-                pullbackRecovery,
-                ...(isStock ? { recoveryRegime, supportRecoveryRegime } : {}),
-                freshPullbackSignals,
-                pullbackMovingAveragePeriod: pullbackMaPeriod,
-                pullbackMovingAverage: pullbackMa,
-                postEventScore: postEvent.score,
-                postEventScoreSignals: postEvent.signals,
-                minimumPostEventScore,
-                minimumPostEventGroups,
-                marketAllowsRecovery,
-                marketAllowsPullbackRecovery,
-                stockTrendAllowsPullbackRecovery,
+                    hardInvalidation: recoveryRisk.hardInvalidation } : {}),
+                ...sharedRecoveryEvidence,
                 targetPosition: Math.min(targetPosition, prevPos)
             };
         }
@@ -573,70 +614,24 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
         const executableRecovery = !isStock || prevPos > 0 || hasFreshPostEventSignal || strongFreshRecovery || pullbackRecovery
             || (stableRecovery && previous.eventType === 'entry_day_pressure_rejection');
         if (targetPosition > 0 && executableRecovery) {
-            return {
-                ...previous,
-                active: false,
-                status: 'released',
-                ...(isStock ? { newEntry, reentryRoute } : {}),
-                resolvedDay: idx,
-                resolvedDate: item.date || '',
-                recoveredRiskHigh,
-                hasFreshPostEventSignal,
-                stableRecovery,
-                strongFreshRecovery,
-                pullbackRecovery,
-                ...(isStock ? { recoveryRegime, supportRecoveryRegime } : {}),
-                freshPullbackSignals,
-                pullbackMovingAveragePeriod: pullbackMaPeriod,
-                pullbackMovingAverage: pullbackMa,
-                postEventScore: postEvent.score,
-                postEventScoreSignals: postEvent.signals,
-                minimumPostEventScore,
-                minimumPostEventGroups,
-                marketAllowsRecovery,
-                marketAllowsPullbackRecovery,
-                stockTrendAllowsPullbackRecovery,
-                recoveryPending: false,
-                recoveryHoldRemaining: holdDays,
-                // 建仓日压力否决在完整观察期后站回风险日收盘时，允许恢复30%试探仓。
-                // 其他硬失效事件仍需新信号或专门的趋势接管条件，避免在下跌中继中盲目重入。
-                allowRecoveryIncrease: strongFreshRecovery
-                    || pullbackRecovery
-                    || (stableRecovery && previous.eventType === 'entry_day_pressure_rejection'),
-                targetPosition: pullbackRecovery
-                    ? Math.max(prevPos, pullbackRecoveryTarget)
-                    : Math.min(targetPosition, Math.max(prevPos, recoveryCap))
-            };
+            // 建仓日压力否决在完整观察期后站回风险日收盘时，允许恢复30%试探仓。
+            // 其他硬失效事件仍需新信号或专门的趋势接管条件，避免在下跌中继中盲目重入。
+            const allowIncrease = strongFreshRecovery
+                || pullbackRecovery
+                || (stableRecovery && previous.eventType === 'entry_day_pressure_rejection');
+            const nextTarget = pullbackRecovery
+                ? Math.max(prevPos, pullbackRecoveryTarget)
+                : Math.min(targetPosition, Math.max(prevPos, recoveryCap));
+            return buildWaveReleasedRecoveryState(
+                previous, idx, item.date || '', isStock, newEntry, reentryRoute,
+                sharedRecoveryEvidence, holdDays, allowIncrease, nextTarget
+            );
         }
         if (pullbackRecovery) {
-            return {
-                ...previous,
-                active: false,
-                status: 'released',
-                ...(isStock ? { newEntry, reentryRoute } : {}),
-                resolvedDay: idx,
-                resolvedDate: item.date || '',
-                recoveredRiskHigh,
-                hasFreshPostEventSignal,
-                stableRecovery,
-                strongFreshRecovery,
-                pullbackRecovery,
-                ...(isStock ? { recoveryRegime, supportRecoveryRegime } : {}),
-                freshPullbackSignals,
-                pullbackMovingAveragePeriod: pullbackMaPeriod,
-                pullbackMovingAverage: pullbackMa,
-                postEventScore: postEvent.score,
-                postEventScoreSignals: postEvent.signals,
-                minimumPostEventScore,
-                minimumPostEventGroups,
-                marketAllowsRecovery,
-                marketAllowsPullbackRecovery,
-                stockTrendAllowsPullbackRecovery,
-                recoveryPending: false,
-                recoveryHoldRemaining: holdDays,
-                allowRecoveryIncrease: true,
-                targetPosition: pullbackRecoveryTarget
-            };
+            return buildWaveReleasedRecoveryState(
+                previous, idx, item.date || '', isStock, newEntry, reentryRoute,
+                sharedRecoveryEvidence, holdDays, true, pullbackRecoveryTarget
+            );
         }
         return {
             ...previous,
@@ -706,11 +701,12 @@ function getWaveMA5ProfitExitContext(idx, full, prevPos, targetPosition, rule) {
 
     const bar = full[idx], yesterday = full[idx - 1], earlier = full[idx - 2];
     const ma5 = state.indicators?.ma?.[5];
+    const isFlatGapDown = bar?.high === bar?.low && Number.isFinite(Number(yesterday?.close)) && bar.close < yesterday.close;
     if (!bar || bar._isLive || !(ma5?.[idx] > 0 && bar.close > lifecycle.entryClose && bar.close < ma5[idx]
-        && bar.close < yesterday.low && bar.high > bar.low
+        && bar.close < yesterday.low && (bar.high > bar.low || isFlatGapDown)
         && yesterday.high < earlier.high && yesterday.close < earlier.close)) return null;
     const support = Math.min(...full.slice(idx - rule.supportLookback, idx).map(row => Number(row.low)));
-    const closeLocation = (bar.close - bar.low) / (bar.high - bar.low);
+    const closeLocation = bar.high > bar.low ? (bar.close - bar.low) / (bar.high - bar.low) : (isFlatGapDown ? 0 : 1);
     if (!(support > 0 && bar.close <= support && closeLocation <= rule.maximumCloseLocation)) return null;
 
     let recentCloseProfit = -Infinity;
@@ -751,12 +747,16 @@ function getWaveCurrentRejectionEventContext(idx, full, meta, prevPos, targetPos
     const open = Number(item.open);
     const high = Number(item.high);
     const low = Number(item.low);
-    const volume = Number(item.vol) || 0;
+    const volume = typeof getEffectiveDailyBarVolume === 'function'
+        ? getEffectiveDailyBarVolume(item)
+        : (Number(item.vol) || 0);
     const range = high - low;
+    const prevClose = Number(full?.[idx - 1]?.close);
+    const isFlatDownBar = range === 0 && Number.isFinite(prevClose) && prevClose > 0 && close < prevClose;
     const body = Math.abs(close - open);
     const upperShadow = high - Math.max(open, close);
     const lowerShadow = Math.min(open, close) - low;
-    const closeLocation = range > 0 ? (close - low) / range : 1;
+    const closeLocation = range > 0 ? (close - low) / range : (isFlatDownBar ? 0 : 1);
     const profitRatio = close / entryClose - 1;
     const volumeRatio = averageVolume > 0 ? volume / averageVolume : 0;
     const nearPressure = previousHigh > 0 && high >= previousHigh * Number(config.pressureToleranceRatio);
@@ -873,7 +873,7 @@ function getWaveCurrentRejectionEventContext(idx, full, meta, prevPos, targetPos
     const downsideCloseGapRatio = Number.isFinite(entrySignalLow) && entrySignalLow > 0 && Number.isFinite(close)
         ? close / entrySignalLow - 1
         : Infinity;
-    const downsideBearBodyRangeRatio = range > 0 && close < open ? (open - close) / range : 0;
+    const downsideBearBodyRangeRatio = range > 0 && close < open ? (open - close) / range : (isFlatDownBar ? 1 : 0);
     const protectedB11LocalBreak = (meta?.localBreakWindowSignals || []).some(signal =>
         signal?.signal === 'B11'
         && Number.isFinite(Number(signal.structureLevel))
@@ -930,14 +930,7 @@ function getWaveCurrentRejectionEventContext(idx, full, meta, prevPos, targetPos
             status: pressureStructureHold ? 'pressure_hold' : 'ma20_hold',
             eventType: pressureStructureHold ? 'fresh_entry_pressure_hold' : 'fresh_entry_ma20_hold',
             structureDefense: effectiveDefense || null,
-            triggerDay: idx,
-            triggerDate: item.date || '',
-            triggerHigh: high,
-            triggerLow: low,
-            triggerClose: close,
-            entryClose,
-            entryDay,
-            entryDate: Number.isInteger(entryDay) ? full?.[entryDay]?.date || '' : '',
+            ...buildWaveRejectionBarSnapshot(idx, item, entryDay, full, entryClose),
             entryAge,
             profitRatio,
             volumeRatio,
@@ -962,15 +955,7 @@ function getWaveCurrentRejectionEventContext(idx, full, meta, prevPos, targetPos
             active: true,
             status: 'pending_hard_break',
             eventType: 'fresh_entry_hard_break',
-            triggerDay: idx,
-            triggerDate: item.date || '',
-            triggerHigh: high,
-            triggerLow: low,
-            triggerClose: close,
-            recoveryCloseLevel: close,
-            entryClose,
-            entryDay,
-            entryDate: Number.isInteger(entryDay) ? full?.[entryDay]?.date || '' : '',
+            ...buildWaveRejectionBarSnapshot(idx, item, entryDay, full, entryClose, { recoveryCloseLevel: close }),
             entryAge,
             entrySignalLow,
             confirmTradingDays: hardBreakConfirmTradingDays,
@@ -985,15 +970,9 @@ function getWaveCurrentRejectionEventContext(idx, full, meta, prevPos, targetPos
     return {
         active: true,
         status: 'triggered',
-        triggerDay: idx,
-        triggerDate: item.date || '',
-        triggerHigh: high,
-        triggerLow: low,
-        triggerClose: close,
-        recoveryCloseLevel: signalHardInvalidationExitTriggered ? signalInvalidationRecoveryLevel : close,
-        entryClose,
-        entryDay,
-        entryDate: Number.isInteger(entryDay) ? full?.[entryDay]?.date || '' : '',
+        ...buildWaveRejectionBarSnapshot(idx, item, entryDay, full, entryClose, {
+            recoveryCloseLevel: signalHardInvalidationExitTriggered ? signalInvalidationRecoveryLevel : close
+        }),
         entryAge,
         entrySignalLow,
         downsideBearBodyRangeRatio,

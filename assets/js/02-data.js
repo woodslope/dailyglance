@@ -708,8 +708,12 @@ function canUseCachedLiveOverlay(id, series, cacheEntry) {
         if (!cacheEntry.bar.prevClose || !isValidPrice(cacheEntry.bar.prevClose, id) || !lastBar.close || !isValidPrice(lastBar.close, id)) {
             return { ok: false, reason: 'missing-prev-close' };
         }
-        const prevCloseDiff = Math.abs(cacheEntry.bar.prevClose - lastBar.close) / lastBar.close;
-        if (prevCloseDiff > SYS_CONFIG.EX_RIGHT_TOLERANCE) return { ok: false, reason: 'price-basis-mismatch' };
+        const prevCloseAbsDiff = Math.abs(cacheEntry.bar.prevClose - lastBar.close);
+        const prevCloseDiff = prevCloseAbsDiff / lastBar.close;
+        const minTick = isFundSecurity(id) ? 0.001 : 0.01;
+        if (prevCloseDiff > SYS_CONFIG.EX_RIGHT_TOLERANCE || (cacheEntry.bar.hasCorporateActionPrefix && prevCloseAbsDiff >= minTick)) {
+            return { ok: false, reason: 'price-basis-mismatch' };
+        }
         return { ok: true, reason: 'post-close-pending' };
     }
     const overlayGate = canUseRealtimeOverlay(id, series, cacheEntry.bar);
@@ -874,8 +878,12 @@ function canUseRealtimeOverlay(id, series, rtBar) {
     if (!rtBar.prevClose || !isValidPrice(rtBar.prevClose, id) || !lastBar.close || !isValidPrice(lastBar.close, id)) {
         return { ok: false, reason: 'missing-prev-close' };
     }
-    const prevCloseDiff = Math.abs(rtBar.prevClose - lastBar.close) / lastBar.close;
-    if (prevCloseDiff > SYS_CONFIG.EX_RIGHT_TOLERANCE) return { ok: false, reason: 'price-basis-mismatch' };
+    const prevCloseAbsDiff = Math.abs(rtBar.prevClose - lastBar.close);
+    const prevCloseDiff = prevCloseAbsDiff / lastBar.close;
+    const minTick = isFundSecurity(id) ? 0.001 : 0.01;
+    if (prevCloseDiff > SYS_CONFIG.EX_RIGHT_TOLERANCE || (rtBar.hasCorporateActionPrefix && prevCloseAbsDiff >= minTick)) {
+        return { ok: false, reason: 'price-basis-mismatch' };
+    }
     return { ok: true, reason: '' };
 }
 
@@ -1412,9 +1420,12 @@ function parseTencentRealtimeQuote(raw, id) {
     if (fields.length < 6 || !isValidPrice(price, id)) return null;
     const priceOrMissing = value => isValidPrice(value,id) ? Number(value) : null;
     const quoteTime = getTencentQuoteTimeInfo(fields);
+    const rawQuoteName = String(fields[1] || '').trim();
+    const hasCorporateActionPrefix = /^(XD|XR|DR)\s*/i.test(rawQuoteName);
     return { ...quoteTime, open:priceOrMissing(fields[5]), high:priceOrMissing(fields[33]), low:priceOrMissing(fields[34]),
         close:price, prevClose:finiteMarketNumber(fields[4],0), vol:finiteMarketNumber(fields[36],0),
-        amt:normalizeTencentQuoteAmount(fields[37]) };
+        amt:normalizeTencentQuoteAmount(fields[37]),
+        ...(hasCorporateActionPrefix ? { hasCorporateActionPrefix: true } : {}) };
 }
 
 function getRealtimePriceJSONP(id) {
@@ -1599,8 +1610,20 @@ function mergeConfirmedHistory(id, cached, fresh) {
         const old = Number(byDate.get(row.date)[field]), next = Number(row[field]);
         return Number.isFinite(old) && Number.isFinite(next) && Math.abs(old-next) <= 1e-8 * Math.max(1,Math.abs(old),Math.abs(next));
     }));
-    // 重叠区价格修订或无重叠时，整段采用新确认快照，不能拼出旧复权前缀。
-    if (!sameBasis) return fresh;
+    const volRatios = overlap
+        .map(row => {
+            const oldVol = Number(byDate.get(row.date)?.vol);
+            const nextVol = Number(row?.vol);
+            return Number.isFinite(oldVol) && oldVol > 0 && Number.isFinite(nextVol) && nextVol > 0
+                ? nextVol / oldVol
+                : null;
+        })
+        .filter(ratio => ratio !== null)
+        .sort((a, b) => a - b);
+    const medianVolRatio = volRatios.length ? volRatios[Math.floor(volRatios.length / 2)] : 1;
+    const sameVolumeScale = medianVolRatio >= 0.05 && medianVolRatio <= 20;
+    // 重叠区价格修订、量纲跳变或无重叠时，整段采用新确认快照，不能拼出旧复权前缀或异构量纲。
+    if (!sameBasis || !sameVolumeScale) return fresh;
     fresh.forEach(row => byDate.set(row.date,row));
     return normalizeConfirmedHistoryData([...byDate.values()],id);
 }

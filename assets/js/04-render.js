@@ -316,7 +316,42 @@ function getPositionAdjustment(item) {
     const from = decision.prevAdv, to = decision.position;
     if (!Number.isFinite(from) || !Number.isFinite(to) || from <= 0 || to <= 0
         || from > 100 || to > 100 || from === to) return null;
-    return { from, to, increase: to > from, label: to > from ? '加' : '减', temporary: !!item._isLive };
+    return { from, to, increase: to > from, label: to > from ? '+' : '−', temporary: !!item._isLive };
+}
+
+function isProfitTakeExitItem(item) {
+    const decision = item?._decision;
+    if (!decision || decision.bsMark !== 'S') return false;
+    if (decision.waveHighProfitBlowoffExit?.applied === true) return true;
+    const protection = decision.waveRejectionProtection;
+    if (protection?.eventType !== 'mature_profit_rejection' || protection?.status !== 'triggered') return false;
+    return !protection.triggerDate || !item?.date || protection.triggerDate === item.date;
+}
+
+function resolveChartMarkerY(px, baseY, placed, side, top, bottom, minGapX = 14, minGapY = 11) {
+    const minY = top + 8;
+    const maxY = bottom - 8;
+    if (maxY <= minY) return baseY;
+    const y = Math.min(maxY, Math.max(minY, baseY));
+    const nearby = placed.filter(item => Math.abs(px - item.x) < minGapX);
+    if (!nearby.some(item => Math.abs(y - item.y) < minGapY)) {
+        placed.push({ x: px, y });
+        return y;
+    }
+    const primaryDir = side === 'bottom' ? 1 : -1;
+    for (const dir of [primaryDir, -primaryDir]) {
+        const anchorY = dir > 0
+            ? Math.max(...nearby.map(item => item.y))
+            : Math.min(...nearby.map(item => item.y));
+        const candidate = anchorY + dir * minGapY;
+        if (candidate >= minY && candidate <= maxY
+            && !nearby.some(item => Math.abs(candidate - item.y) < minGapY)) {
+            placed.push({ x: px, y: candidate });
+            return candidate;
+        }
+    }
+    placed.push({ x: px, y });
+    return y;
 }
 
 const bsMarkerPlugin = {
@@ -333,7 +368,10 @@ const bsMarkerPlugin = {
         // 标记与已经绘制的蜡烛使用同一份切片，刷新或拖动时不会错位到别的日期。
         const slice = dss.sourceData;
         if (!Array.isArray(slice) || slice.length !== dss.candleData.length) return;
-        const colorUpHex = getCssVar('--up-color') || '#f6465d', colorDownHex = getCssVar('--down-color') || '#0ecb81';
+        const colorUpHex = getCssVar('--up-color') || '#f6465d';
+        const colorDownHex = getCssVar('--down-color') || '#0ecb81';
+        const colorYellowHex = getCssVar('--yellow') || '#f5a623';
+        const placedTop = [], placedBottom = [];
 
         ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = 'bold 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
         ctx.lineWidth = 4; ctx.strokeStyle = getCssVar('--dark-bg') || '#0b0e14'; ctx.lineJoin = 'round';
@@ -345,7 +383,8 @@ const bsMarkerPlugin = {
                 ctx.fillStyle = isGoldBuy ? (getCssVar('--yellow') || '#f5a623') : colorUpHex;
                 const py = y.getPixelForValue(d.low);
                 if (!isNaN(py)) {
-                    const markerY = Math.min(py + 18, bottom - 9);
+                    const baseY = Math.min(py + 18, bottom - 9);
+                    const markerY = resolveChartMarkerY(px, baseY, placedBottom, 'bottom', top, bottom, 14, 11);
                     const label = d._isLive ? 'B?' : 'B';
                     ctx.strokeText(label, px, markerY);
                     ctx.fillText(label, px, markerY);
@@ -354,10 +393,11 @@ const bsMarkerPlugin = {
             else if (d._decision.bsMark === 'S') { 
                 ctx.save();
                 ctx.font = 'bold 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
-                ctx.fillStyle = colorDownHex; 
+                ctx.fillStyle = isProfitTakeExitItem(d) ? colorYellowHex : colorDownHex;
                 const py = y.getPixelForValue(d.high);
                 if (!isNaN(py)) {
-                    const markerY = Math.max(py - 18, top + 9);
+                    const baseY = Math.max(py - 18, top + 9);
+                    const markerY = resolveChartMarkerY(px, baseY, placedTop, 'top', top, bottom, 14, 12);
                     const label = d._isLive ? 'S?' : 'S';
                     ctx.strokeText(label, px, markerY);
                     ctx.fillText(label, px, markerY);
@@ -368,9 +408,19 @@ const bsMarkerPlugin = {
                 if (!adjustment || adjustment.temporary) return;
                 const py = y.getPixelForValue(adjustment.increase ? d.low : d.high);
                 if (!Number.isFinite(py)) return;
-                const markerY = adjustment.increase ? Math.min(py + 14, bottom - 8) : Math.max(py - 14, top + 8);
+                const baseY = adjustment.increase ? Math.min(py + 14, bottom - 8) : Math.max(py - 14, top + 8);
+                const markerY = resolveChartMarkerY(
+                    px,
+                    baseY,
+                    adjustment.increase ? placedBottom : placedTop,
+                    adjustment.increase ? 'bottom' : 'top',
+                    top,
+                    bottom,
+                    14,
+                    11
+                );
                 ctx.save();
-                ctx.font = `${adjustment.increase ? '500 9px' : '700 10px'} system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+                ctx.font = `${adjustment.increase ? '700 11px' : '700 12px'} ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
                 ctx.lineWidth = 3;
                 ctx.fillStyle = adjustment.increase ? colorUpHex : colorDownHex;
                 ctx.strokeText(adjustment.label, px, markerY);
@@ -1997,7 +2047,13 @@ function generateSidebarBundle(item, prev, safeIdx, rd, openRiskNote) {
         </div>
     `;
     
-    const meta = getSignalMeta(safeIdx, rd, state.indicators);
+    const metaOptions = state.strategy === '波段抄底型'
+        && state.mode === 'stock'
+        && state.period === 'daily'
+        && item?._decision?.waveL10TrendHandoff?.applied
+        ? { currentSignals: (item._signals || []).filter(signal => signal !== 'L10') }
+        : undefined;
+    const meta = getSignalMeta(safeIdx, rd, state.indicators, metaOptions);
     return { 
         priceHtml, 
         analysisHtml: generateAnalysisHTML(safeIdx, rd, meta, openRiskNote),

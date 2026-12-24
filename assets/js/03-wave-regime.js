@@ -97,6 +97,22 @@ function computeWaveAtr14At(idx, full) {
     return ranges.length ? ranges.reduce((sum, value) => sum + value, 0) / ranges.length : null;
 }
 
+function getConfirmedWavePivotAtDay(day, full, pivotDays) {
+    const low = Number(full?.[day]?.low);
+    const high = Number(full?.[day]?.high);
+    if (![low, high].every(Number.isFinite)) return { lowPivot: null, highPivot: null };
+    let lowConfirmed = true, highConfirmed = true;
+    for (let offset = 1; offset <= pivotDays; offset++) {
+        if (Number(full?.[day - offset]?.low) <= low || Number(full?.[day + offset]?.low) <= low) lowConfirmed = false;
+        if (Number(full?.[day - offset]?.high) >= high || Number(full?.[day + offset]?.high) >= high) highConfirmed = false;
+        if (!lowConfirmed && !highConfirmed) break;
+    }
+    const date = (lowConfirmed || highConfirmed) ? (full?.[day]?.date || '') : '';
+    return {
+        lowPivot: lowConfirmed ? { day, date, value: low } : null,
+        highPivot: highConfirmed ? { day, date, value: high } : null
+    };
+}
 function getConfirmedWavePivots(idx, full, options = {}) {
     return getCalculationFact(full,'getConfirmedWavePivots',[idx,options],()=>computeConfirmedWavePivots(idx, full, options));
 }
@@ -106,17 +122,24 @@ function computeConfirmedWavePivots(idx, full, options = {}) {
     const start = Math.max(pivotDays, idx - windowDays + 1);
     const end = idx - pivotDays;
     const lows = [], highs = [];
-    for (let day = start; day <= end; day++) {
-        const low = Number(full?.[day]?.low);
-        const high = Number(full?.[day]?.high);
-        if (![low, high].every(Number.isFinite)) continue;
-        let lowConfirmed = true, highConfirmed = true;
-        for (let offset = 1; offset <= pivotDays; offset++) {
-            if (Number(full?.[day - offset]?.low) <= low || Number(full?.[day + offset]?.low) <= low) lowConfirmed = false;
-            if (Number(full?.[day - offset]?.high) >= high || Number(full?.[day + offset]?.high) >= high) highConfirmed = false;
+    const facts = typeof activeCalculationFacts === 'object' && activeCalculationFacts?.full === full ? activeCalculationFacts : null;
+    let dayCache = null;
+    if (facts) {
+        if (!facts.confirmedWavePivotsBySpan) facts.confirmedWavePivotsBySpan = new Map();
+        dayCache = facts.confirmedWavePivotsBySpan.get(pivotDays);
+        if (!dayCache) {
+            dayCache = [];
+            facts.confirmedWavePivotsBySpan.set(pivotDays, dayCache);
         }
-        if (lowConfirmed) lows.push({ day, date: full?.[day]?.date || '', value: low });
-        if (highConfirmed) highs.push({ day, date: full?.[day]?.date || '', value: high });
+    }
+    for (let day = start; day <= end; day++) {
+        let entry = dayCache ? dayCache[day] : undefined;
+        if (entry === undefined) {
+            entry = getConfirmedWavePivotAtDay(day, full, pivotDays);
+            if (dayCache) dayCache[day] = entry;
+        }
+        if (entry.lowPivot) lows.push(entry.lowPivot);
+        if (entry.highPivot) highs.push(entry.highPivot);
     }
     return { lows, highs, lastConfirmedDay: end };
 }

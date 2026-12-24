@@ -1,13 +1,59 @@
 // 本地决策语义兼容戳：仅失效派生结果，不同步应用或信号发布版本。
-const WAVE_DECISION_STATE_VERSION = 'wave-decision-v9';
+const WAVE_DECISION_STATE_VERSION = 'wave-decision-v13';
 
 // 决策上下文只暴露当前事实和上一状态；历史读取有明确截止日，不复制整条行情。
 const wavePolicySnapshots = new WeakMap();
 const waveEvaluationSources = new WeakMap();
 function freezeWaveSnapshot(value) {
     if (!value || typeof value !== 'object') return value;
-    if (Array.isArray(value)) return Object.freeze(value.map(freezeWaveSnapshot));
-    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key,item]) => [key,freezeWaveSnapshot(item)])));
+    if (Array.isArray(value)) {
+        const copy = new Array(value.length);
+        for (let i = 0; i < value.length; i++) copy[i] = freezeWaveSnapshot(value[i]);
+        return Object.freeze(copy);
+    }
+    const copy = {};
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const frozenItem = freezeWaveSnapshot(value[key]);
+        if (key === '__proto__') Object.defineProperty(copy, key, { value: frozenItem, enumerable: true, configurable: true, writable: true });
+        else copy[key] = frozenItem;
+    }
+    return Object.freeze(copy);
+}
+function resolveActiveWavePolicySnapshot() {
+    const facts = activeCalculationFacts;
+    if (facts?.policyCache && facts.policyCache.strategyRef === STRATEGY) {
+        return facts.policyCache;
+    }
+    const signature = JSON.stringify(STRATEGY);
+    let cached = wavePolicySnapshots.get(STRATEGY);
+    if (!cached || cached.signature !== signature) {
+        cached = { signature, snapshot: freezeWaveSnapshot(STRATEGY) };
+        wavePolicySnapshots.set(STRATEGY, cached);
+    }
+    const entry = { strategyRef: STRATEGY, signature: cached.signature, snapshot: cached.snapshot };
+    if (facts) facts.policyCache = entry;
+    return entry;
+}
+function isSameWaveBarGuard(bar, guard) {
+    const row = bar || {};
+    if (!Object.is(row.date, guard.date)
+        || !Object.is(row.open, guard.open)
+        || !Object.is(row.high, guard.high)
+        || !Object.is(row.low, guard.low)
+        || !Object.is(row.close, guard.close)
+        || !Object.is(row.vol, guard.vol)
+        || Boolean(row._isLive) !== guard.isLive
+        || (row._isLive ? (row.quoteTime || '') : '') !== guard.quoteTime) {
+        return false;
+    }
+    const sigs = row._signals || [];
+    if (sigs.length !== guard.signals.length) return false;
+    for (let i = 0; i < sigs.length; i++) {
+        if (sigs[i] !== guard.signals[i]) return false;
+    }
+    return true;
 }
 function getWaveCycleKey(scope, lifecycle) {
     return lifecycle?.entryDate ? `${scope.strategy}:${scope.mode}:${scope.period}:${scope.symbol}:${lifecycle.entryDate}` : '';
@@ -43,47 +89,73 @@ function getWaveEvaluationContext(idx, full, prevPos) {
     const scope = Object.freeze({ strategy:state.strategy, mode:state.mode, period:state.period,
         symbol:state.stockId || state.id || '' });
     const previous = full?.[idx - 1]?._decision;
-    const signature = JSON.stringify(STRATEGY);
-    let cached = wavePolicySnapshots.get(STRATEGY);
-    if (!cached || cached.signature !== signature) {
-        cached = { signature, snapshot:freezeWaveSnapshot(STRATEGY) };
-        wavePolicySnapshots.set(STRATEGY,cached);
-    }
+    const policyEntry = resolveActiveWavePolicySnapshot();
     const bar = full?.[idx] || {};
-    const context = { index:idx, date:bar.date || '', previousPosition:prevPos, scope, policy:cached.snapshot,
+    const rawSignals = Object.freeze([...(bar._signals || [])]);
+    const lastCommitted = activeCalculationFacts?.full === full ? activeCalculationFacts.lastCommittedDecision : null;
+    const previousState = lastCommitted
+        && previous
+        && lastCommitted.decisionRef === previous
+        && lastCommitted.strategy === scope.strategy
+        && lastCommitted.mode === scope.mode
+        && lastCommitted.period === scope.period
+        && lastCommitted.symbol === scope.symbol
+        && lastCommitted.position === previous.position
+        ? lastCommitted.waveState
+        : captureWaveDecisionState(scope,previous,previous?.waveState);
+    const frozenBar = Object.freeze({ date:bar.date,open:bar.open,high:bar.high,low:bar.low,close:bar.close,vol:bar.vol,quoteTime:bar.quoteTime || '',isLive:!!bar._isLive });
+    const context = { index:idx, date:bar.date || '', previousPosition:prevPos, scope, policy:policyEntry.snapshot,
         indicators:Object.freeze({ ma5:state.indicators?.ma?.[5]?.[idx],ma20:state.indicators?.ma?.[20]?.[idx],
             ma60:state.indicators?.ma?.[60]?.[idx],ma20FiveDaysAgo:state.indicators?.ma?.[20]?.[idx - 5],
             macd:state.indicators?.macd?.diff?.[idx],k:state.indicators?.kdj?.k?.[idx],d:state.indicators?.kdj?.d?.[idx] }),
-        bar:freezeWaveSnapshot({ date:bar.date,open:bar.open,high:bar.high,low:bar.low,close:bar.close,vol:bar.vol,isLive:!!bar._isLive }),
-        rawSignals:Object.freeze([...(bar._signals || [])]),
-        previousState:captureWaveDecisionState(scope,previous,previous?.waveState),
+        bar:frozenBar,
+        rawSignals,
+        previousState,
         readPastRow(day) {
             if (!Number.isInteger(day) || day < 0 || day >= idx || !full[day]) return null;
             return freezeWaveSnapshot(full[day]);
         } };
     Object.freeze(context);
-    waveEvaluationSources.set(context,{ full, indicators:state.indicators, policy:cached.snapshot,
-        signature, previousSignature:JSON.stringify(previous), indicatorKey:state.indicatorKey,
-        barSignature:JSON.stringify([bar.date,bar.open,bar.high,bar.low,bar.close,bar.vol,!!bar._isLive,bar._signals || []]) });
+    const trustedBatch = Boolean(activeCalculationFacts && activeCalculationFacts.full === full);
+    waveEvaluationSources.set(context,{ full, indicators:state.indicators, policy:policyEntry.snapshot,
+        strategyRef:policyEntry.strategyRef, signature:policyEntry.signature,
+        trustedBatch, previousRef:previous, previousSignature:trustedBatch ? null : JSON.stringify(previous),
+        indicatorKey:state.indicatorKey,
+        barGuard:{ date:bar.date,open:bar.open,high:bar.high,low:bar.low,close:bar.close,vol:bar.vol,
+            quoteTime:bar._isLive ? (bar.quoteTime || '') : '',isLive:!!bar._isLive,signals:rawSignals } });
     return context;
 }
 function getWaveEvaluationSources(context) {
     const sources = waveEvaluationSources.get(context);
     if (!sources || state.strategy !== context.scope.strategy || state.mode !== context.scope.mode
         || state.period !== context.scope.period || (state.stockId || state.id || '') !== context.scope.symbol
-        || JSON.stringify(STRATEGY) !== sources.signature || state.indicators !== sources.indicators
-        || state.indicatorKey !== sources.indicatorKey
-        || JSON.stringify(sources.full?.[context.index - 1]?._decision) !== sources.previousSignature
-        || (() => { const bar = sources.full?.[context.index] || {}; return JSON.stringify([bar.date,bar.open,bar.high,bar.low,
-            bar.close,bar.vol,!!bar._isLive,bar._signals || []]) !== sources.barSignature; })()) {
+        || state.indicators !== sources.indicators || state.indicatorKey !== sources.indicatorKey) {
+        throw new Error('波段决策上下文已改变，须重新捕获后计算');
+    }
+    const currentPolicyValid = sources.trustedBatch && activeCalculationFacts?.policyCache?.strategyRef === STRATEGY
+        ? activeCalculationFacts.policyCache.signature === sources.signature
+        : JSON.stringify(STRATEGY) === sources.signature;
+    const currentPrev = sources.full?.[context.index - 1]?._decision;
+    const previousValid = sources.trustedBatch && activeCalculationFacts?.full === sources.full
+        ? currentPrev === sources.previousRef
+        : (sources.previousSignature !== null ? JSON.stringify(currentPrev) === sources.previousSignature : currentPrev === sources.previousRef);
+    if (!currentPolicyValid || !previousValid || !isSameWaveBarGuard(sources.full?.[context.index], sources.barGuard)) {
         throw new Error('波段决策上下文已改变，须重新捕获后计算');
     }
     return sources;
 }
+function getWaveContextSignalMeta(context) {
+    const sources = getWaveEvaluationSources(context);
+    if (!sources.signalMeta || sources.signalMetaFn !== getSignalMeta) {
+        sources.signalMetaFn = getSignalMeta;
+        sources.signalMeta = getSignalMeta(context.index, sources.full, sources.indicators);
+    }
+    return sources.signalMeta;
+}
 // 同一根K线的环境事实只计算一次；请求层只获得浅层投影，不得改动共享事实。
 function getWaveContextForEvaluation(context, policy) {
     const sources = getWaveEvaluationSources(context);
-    if (JSON.stringify(policy) !== sources.signature) {
+    if (policy !== sources.policy && policy !== sources.strategyRef && JSON.stringify(policy) !== sources.signature) {
         return getWaveContext(context.index,sources.full,sources.indicators,policy);
     }
     if (!sources.waveFacts) sources.waveFacts = freezeWaveSnapshot(
@@ -151,6 +223,52 @@ function finishWaveRequest(request, prevPos, candidateOnly) {
 }
 
 // [3F] 波段治理链与决策合成 (Wave Governance & Decision Compose)
+function getWaveTodayWindowInvalidations(meta, idx) {
+    const day = Number(idx);
+    return [
+        ...(meta?.invalidatedWindowSignals || []),
+        ...(meta?.localBreakWindowSignals || [])
+    ].filter(item => Number(item?.invalidationDay) === day);
+}
+function hasWaveTodayWindowInvalidation(meta, idx) {
+    return getWaveTodayWindowInvalidations(meta, idx).length > 0;
+}
+function isWaveObservationRiskBlocked(meta, exit) {
+    return Boolean(meta?.inCooldown
+        || (meta?.exitSignals || []).length > 0
+        || (meta?.warningSignals || []).length > 0
+        || !exit
+        || getExitStateCode(exit) !== EXIT_STATE.NONE);
+}
+function createWaveMA20ObservingRecord(head, common, tail = {}) {
+    return {
+        applied: true,
+        status: 'observing',
+        ...head,
+        triggerDay: common.idx,
+        triggerDate: common.date,
+        triggerLow: common.low,
+        triggerClose: common.close,
+        sourcePosition: common.prevPos,
+        targetPosition: common.targetPosition,
+        ...tail
+    };
+}
+function closeWaveObservationOnFlat(observation, idx, date, mainEvent) {
+    if (!(observation?.applied || observation?.forceHold || observation?.forceExit)) return null;
+    return {
+        ...observation,
+        applied: false,
+        forceHold: false,
+        targetPosition: 0,
+        ...(observation.shortRepairApplied && { shortRepairApplied: false }),
+        status: observation.forceExit ? 'expired' : 'closed',
+        endDay: idx,
+        endDate: date || '',
+        reason: observation.forceExit ? observation.reason : (mainEvent || '最终仓位归零，本轮观察结束')
+    };
+}
+
 function getWaveExpiryHandoffContext(idx, full, meta, prevPos, basePosition, exit, risk, strategy = STRATEGY) {
     const config = strategy?.waveExpiryHandoff;
     const empty = { applied: false, reason: '' };
@@ -159,16 +277,8 @@ function getWaveExpiryHandoffContext(idx, full, meta, prevPos, basePosition, exi
     const previous = full?.[idx - 1]?._decision?.waveExpiryHandoff;
     if (previous?.applied && previous.observationMode === 'defensive') {
         const close = Number(full?.[idx]?.close);
-        const invalidatedToday = [
-            ...(meta?.invalidatedWindowSignals || []),
-            ...(meta?.localBreakWindowSignals || [])
-        ].some(item => Number(item?.invalidationDay) === Number(idx));
-        const blocked = meta?.inCooldown
-            || (meta?.exitSignals || []).length > 0
-            || (meta?.warningSignals || []).length > 0
-            || !exit
-            || getExitStateCode(exit) !== EXIT_STATE.NONE
-            || invalidatedToday;
+        const invalidatedToday = hasWaveTodayWindowInvalidation(meta, idx);
+        const blocked = isWaveObservationRiskBlocked(meta, exit) || invalidatedToday;
         const nextPeriods = config.defensiveObservation?.nextDayMovingAveragePeriods || [5, 20];
         const recoveredMovingAverages = Number.isFinite(close) && nextPeriods.every(period => {
             const level = Number(state.indicators?.ma?.[Number(period)]?.[idx]);
@@ -249,15 +359,8 @@ function getWaveExpiryHandoffContext(idx, full, meta, prevPos, basePosition, exi
             || '到期防守观察后重新站上短期与中期均线，或出现新的有效买入信号' };
     }
     if (prevPos !== requiredPosition || Number(basePosition) > 0 || idx <= 0) return empty;
-    if (meta?.inCooldown || (meta?.exitSignals || []).length || (meta?.warningSignals || []).length) return empty;
-    if (!exit || getExitStateCode(exit) !== EXIT_STATE.NONE) return empty;
-    if (previous?.applied) return empty;
-
-    const invalidatedToday = [
-        ...(meta?.invalidatedWindowSignals || []),
-        ...(meta?.localBreakWindowSignals || [])
-    ].some(item => Number(item?.invalidationDay) === Number(idx));
-    if (invalidatedToday) return empty;
+    if (isWaveObservationRiskBlocked(meta, exit) || previous?.applied) return empty;
+    if (hasWaveTodayWindowInvalidation(meta, idx)) return empty;
 
     const previousMeta = getSignalMeta(idx - 1, full, state.indicators);
     const holdThreshold = Math.max(1, Number(strategy?.holdThreshold) || Number(strategy?.buyThreshold) || 1);
@@ -435,37 +538,27 @@ function getWaveMA20PullbackObservationContext(idx, full, meta, prevPos, basePos
         && !(meta?.warningSignals || []).length;
     // 已有观察必须先结算；不能因今天仍贴近均线而重置期限和观察低点。
     if (breakoutPullback && !previous?.applied) {
-        return {
-            applied: true,
-            status: 'observing',
-            defenseType: 'breakout_pullback',
-            overrideCriticalExit: true,
-            reason: `突破MA${trendPeriod}后的第${breakoutAge}个交易日回踩，收盘仍贴近均线，保留${requiredPosition}%观察`,
-            triggerDay: idx,
-            triggerDate: item.date || '',
-            triggerLow: Number(item.low),
-            triggerClose: close,
-            sourcePosition: prevPos,
-            targetPosition: requiredPosition,
-            movingAveragePeriod: trendPeriod,
-            movingAverage: trendMovingAverage,
-            previousMovingAverage: previousTrendMovingAverage,
-            breakoutDay,
-            breakoutDate: full?.[breakoutDay]?.date || '',
-            breakoutAge,
-            defenseLevel: Number.isFinite(breakoutDefenseLevel) ? breakoutDefenseLevel : null
-        };
+        return createWaveMA20ObservingRecord(
+            {
+                defenseType: 'breakout_pullback',
+                overrideCriticalExit: true,
+                reason: `突破MA${trendPeriod}后的第${breakoutAge}个交易日回踩，收盘仍贴近均线，保留${requiredPosition}%观察`
+            },
+            { idx, date: item.date || '', low: Number(item.low), close, prevPos, targetPosition: requiredPosition },
+            {
+                movingAveragePeriod: trendPeriod,
+                movingAverage: trendMovingAverage,
+                previousMovingAverage: previousTrendMovingAverage,
+                breakoutDay,
+                breakoutDate: full?.[breakoutDay]?.date || '',
+                breakoutAge,
+                defenseLevel: Number.isFinite(breakoutDefenseLevel) ? breakoutDefenseLevel : null
+            }
+        );
     }
-    const invalidationsToday = [
-        ...(meta?.invalidatedWindowSignals || []),
-        ...(meta?.localBreakWindowSignals || [])
-    ].filter(signal => Number(signal?.invalidationDay) === Number(idx));
+    const invalidationsToday = getWaveTodayWindowInvalidations(meta, idx);
     const invalidatedToday = invalidationsToday.length > 0;
-    const riskBlocked = meta?.inCooldown
-        || (meta?.exitSignals || []).length > 0
-        || (meta?.warningSignals || []).length > 0
-        || !exit
-        || getExitStateCode(exit) !== EXIT_STATE.NONE;
+    const riskBlocked = isWaveObservationRiskBlocked(meta, exit);
     const blocked = riskBlocked || invalidatedToday;
 
     const observationBelongsToPosition = prevPos > 0 && (previous?.ownerEntryDay == null
@@ -597,26 +690,23 @@ function getWaveMA20PullbackObservationContext(idx, full, meta, prevPos, basePos
             && (standaloneL3 || hardInvalidationPullback);
         if (eligible) {
             const defenseType = standaloneL3 ? 'standalone_l3' : 'limited_hard_invalidation';
-            return {
-                applied: true,
-                status: 'observing',
-                defenseType,
-                overrideCriticalExit: standaloneL3,
-                reason: standaloneL3
-                    ? '单独MACD死叉，价格仍在完整多头结构中，本日保留30%观察'
-                    : '买点失效位虽被收盘跌破，但价格仍守住MA20，先保留30%观察',
-                triggerDay: idx,
-                triggerDate: item.date || '',
-                triggerLow: Number(item.low),
-                triggerClose: close,
-                sourcePosition: prevPos,
-                targetPosition: requiredPosition,
-                movingAveragePeriod: trendPeriod,
-                movingAverage: trendMovingAverage,
-                previousMovingAverage: previousTrendMovingAverage,
-                defenseLevel: Number.isFinite(defenseLevel) ? defenseLevel : null,
-                invalidationGapAtr: limitedHardInvalidation && atr > 0 ? invalidationGap / atr : null
-            };
+            return createWaveMA20ObservingRecord(
+                {
+                    defenseType,
+                    overrideCriticalExit: standaloneL3,
+                    reason: standaloneL3
+                        ? '单独MACD死叉，价格仍在完整多头结构中，本日保留30%观察'
+                        : '买点失效位虽被收盘跌破，但价格仍守住MA20，先保留30%观察'
+                },
+                { idx, date: item.date || '', low: Number(item.low), close, prevPos, targetPosition: requiredPosition },
+                {
+                    movingAveragePeriod: trendPeriod,
+                    movingAverage: trendMovingAverage,
+                    previousMovingAverage: previousTrendMovingAverage,
+                    defenseLevel: Number.isFinite(defenseLevel) ? defenseLevel : null,
+                    invalidationGapAtr: limitedHardInvalidation && atr > 0 ? invalidationGap / atr : null
+                }
+            );
         }
     }
 
@@ -649,24 +739,19 @@ function getWaveMA20PullbackObservationContext(idx, full, meta, prevPos, basePos
     const defenseIntact = !Number.isFinite(defenseLevel) || close >= defenseLevel;
     if (!freshPullback || !recoveredIntraday || !defenseIntact) return empty;
 
-    return {
-        applied: true,
-        status: 'observing',
-        reason: `收盘仅小幅低于抬升中的MA${period}，下影线收回且结构防守位未破，保留一日${requiredPosition}%观察`,
-        triggerDay: idx,
-        triggerDate: item.date || '',
-        triggerLow: low,
-        triggerClose: close,
-        sourcePosition: prevPos,
-        targetPosition: requiredPosition,
-        movingAveragePeriod: period,
-        movingAverage,
-        previousMovingAverage,
-        closeGapRatio,
-        lowerShadow,
-        lowerShadowRangeRatio,
-        defenseLevel: Number.isFinite(defenseLevel) ? defenseLevel : null
-    };
+    return createWaveMA20ObservingRecord(
+        { reason: `收盘仅小幅低于抬升中的MA${period}，下影线收回且结构防守位未破，保留一日${requiredPosition}%观察` },
+        { idx, date: item.date || '', low, close, prevPos, targetPosition: requiredPosition },
+        {
+            movingAveragePeriod: period,
+            movingAverage,
+            previousMovingAverage,
+            closeGapRatio,
+            lowerShadow,
+            lowerShadowRangeRatio,
+            defenseLevel: Number.isFinite(defenseLevel) ? defenseLevel : null
+        }
+    );
 }
 
 // 补齐尚未进入原MA20观察的单独L3：只启动观察，不改变触发日仓位或风险优先级。
@@ -680,15 +765,16 @@ function getWaveStandaloneL3ObservationContext(idx, full, meta, prevPos, waveCon
     const defense = effectiveDefense?.level ?? risk?.stop;
     const close = Number(full?.[idx]?.close);
     if (!Number.isFinite(defense) || defense <= 0 || !Number.isFinite(close) || close < defense) return currentObservation;
-    return {
-        applied: true, status: 'observing', defenseType: 'standalone_l3', oneDayL3Closure: true,
-        overrideCriticalExit: true, triggerDay: idx, triggerDate: full[idx].date,
-        triggerLow: full[idx].low, triggerClose: close, sourcePosition: prevPos, targetPosition: 30,
-        ownerEntryDay: lifecycle?.entryDay ?? null, ownerEntryDate: lifecycle?.entryDate || '',
-        movingAveragePeriod: 20, movingAverage: state.indicators?.ma?.[20]?.[idx],
-        defenseLevel: defense, defenseSource: effectiveDefense?.source || 'existing-defense',
-        reason: '单独MACD死叉，本日最多保留30%观察；下一交易日复核结构防守与修复条件'
-    };
+    return createWaveMA20ObservingRecord(
+        { defenseType: 'standalone_l3', oneDayL3Closure: true, overrideCriticalExit: true },
+        { idx, date: full[idx].date, low: full[idx].low, close, prevPos, targetPosition: 30 },
+        {
+            ownerEntryDay: lifecycle?.entryDay ?? null, ownerEntryDate: lifecycle?.entryDate || '',
+            movingAveragePeriod: 20, movingAverage: state.indicators?.ma?.[20]?.[idx],
+            defenseLevel: defense, defenseSource: effectiveDefense?.source || 'existing-defense',
+            reason: '单独MACD死叉，本日最多保留30%观察；下一交易日复核结构防守与修复条件'
+        }
+    );
 }
 
 function getWaveL10TrendHandoffContext(idx, full, meta, prevPos, strategy = STRATEGY) {
@@ -696,11 +782,6 @@ function getWaveL10TrendHandoffContext(idx, full, meta, prevPos, strategy = STRA
     const empty = { eligible: false, applied: false, reason: '' };
     if (!config || (config.stocksOnly && state.mode !== 'stock') || prevPos <= 0) return empty;
     const rawSignals = full?.[idx]?._signals || [];
-    const invalidatedToday = [
-        ...(meta?.invalidatedWindowSignals || []),
-        ...(meta?.localBreakWindowSignals || [])
-    ].filter(item => Number(item?.invalidationDay) === Number(idx));
-    const invalidatedTodaySignals = new Set(invalidatedToday.map(item => item?.signal).filter(Boolean));
     const strongExitSet = getStrongExitSignals(strategy);
     const strongExitSignals = (meta?.exitSignals || []).filter(signal => strongExitSet.has(signal));
     if (strongExitSignals.length !== 1 || strongExitSignals[0] !== 'L10') return empty;
@@ -924,14 +1005,19 @@ function getWavePositionStageContext(idx, full, meta, prevPos, requestedPosition
             && close > trendMA && trendMA >= previousTrendMA;
         const b19Confirmed = freshSignal === 'B19'
             && [close, trendMA].every(Number.isFinite) && close > trendMA;
-        const confirmed = !blocked && (b6Confirmed || b11Confirmed || b19Confirmed);
+        const trendBreakoutConfirm = requested > 0
+            && completeUptrend
+            && !!freshTrendSignal
+            && !rawSignals.some(signal => ['W1', 'W2', 'W3', 'W4'].includes(signal));
+        const confirmed = !blocked && (b6Confirmed || b11Confirmed || b19Confirmed || trendBreakoutConfirm);
+        const effectiveTrigger = (b6Confirmed || b11Confirmed || b19Confirmed) ? freshSignal : (trendBreakoutConfirm ? freshTrendSignal : '');
         const allowedPosition = confirmed ? confirmationCap : Math.min(requested, entryCap);
         return {
             inScope: true, limited: allowedPosition < requested, increaseApplied: allowedPosition > previous,
-            stage: confirmed ? 'confirmation' : 'entry', triggerSignal: confirmed ? freshSignal : '',
-            triggerSignals: confirmed ? [freshSignal] : [], freshGroupCount, previousPosition: previous, requestedPosition: requested, allowedPosition,
+            stage: confirmed ? 'confirmation' : 'entry', triggerSignal: confirmed ? effectiveTrigger : '',
+            triggerSignals: confirmed && effectiveTrigger ? [effectiveTrigger] : [], freshGroupCount, previousPosition: previous, requestedPosition: requested, allowedPosition,
             reason: observationFailed ? '防守观察未通过，停止加仓并执行离场' : confirmed
-                ? `当日新${freshSignal}完成反转确认，允许${entryCap}%试探仓提高至${confirmationCap}%确认仓`
+                ? `当日新${effectiveTrigger}完成${trendBreakoutConfirm && effectiveTrigger === freshTrendSignal ? '顺势突破' : '反转'}确认，允许${entryCap}%试探仓提高至${confirmationCap}%确认仓`
                 : `尚无当日新B6/B11/B19确认事件，维持${entryCap}%试探仓`
         };
     }
@@ -1001,7 +1087,7 @@ function evaluateBasePositionRequest(idx, full, prevPos, context) {
     // 显式上下文与波段路径仍经过原有不可变事实和失效校验。
     const { indicators, policy } = context ? getWaveEvaluationSources(context) : { indicators:state.indicators, policy:STRATEGY };
     const scope = context?.scope || state;
-    const rawMeta = getSignalMeta(idx, full, indicators), market = getMarketContext(full[idx].date);
+    const rawMeta = context ? getWaveContextSignalMeta(context) : getSignalMeta(idx, full, indicators), market = getMarketContext(full[idx].date);
     const rawSignals = context?.rawSignals || full[idx]?._signals || [];
     const wavePeak = getWavePeakContext(idx, full, indicators, rawMeta);
     const risk = getRiskContext(idx, full, indicators);
@@ -1223,10 +1309,7 @@ function getWaveExpiryB11TakeoverAddContext(idx, full, meta, prevPos, decision, 
     });
     if (!common) return empty;
     const previousHandoff = full?.[idx - 1]?._decision?.waveExpiryHandoff;
-    const invalidatedToday = [
-        ...(meta?.invalidatedWindowSignals || []),
-        ...(meta?.localBreakWindowSignals || [])
-    ].some(item => Number(item?.invalidationDay) === Number(idx));
+    const invalidatedToday = hasWaveTodayWindowInvalidation(meta, idx);
     const triggerSignal = config.triggerSignal || 'B11';
     const shortPeriod = Math.max(1, Number(config.shortMovingAveragePeriod) || 5);
     const shortMA = Number(state.indicators?.ma?.[shortPeriod]?.[idx]);
@@ -1278,7 +1361,11 @@ function evaluateWaveCandidateRequest(idx, full, prevPos, context) {
             ? Number(previousLayer.basePosition)
             : sourcePosition;
         const baseDecision = asWavePositionRequest(computeBaseDecisionForIndex(idx, full, basePrevPosition, {candidateOnly:true}));
-        const baseLayerPosition = Number(baseDecision.requestedPosition) || 0;
+        const rawBaseLayerPosition = Number(baseDecision.requestedPosition) || 0;
+        const transientB6Only = rawBaseLayerPosition > sourcePosition
+            && baseDecision.waveB6TrendAdd?.applied === true
+            && Number(baseDecision.windowScore) < Number(policy?.buyThreshold || 4);
+        const baseLayerPosition = transientB6Only ? sourcePosition : rawBaseLayerPosition;
         const actualPosition = Number(actualDecision.requestedPosition) || 0;
         const finalPosition = baseLayerPosition === sourcePosition
             ? Math.min(targetPosition, Math.max(baseLayerPosition, actualPosition))
@@ -1323,7 +1410,7 @@ function evaluateWaveCandidateRequest(idx, full, prevPos, context) {
         };
     }
 
-    const meta = getSignalMeta(idx, full, indicators);
+    const meta = context ? getWaveContextSignalMeta(context) : getSignalMeta(idx, full, indicators);
     const addContext = getWaveExpiryB11TakeoverAddContext(idx, full, meta, prevPos, { ...actualDecision, position:actualDecision.requestedPosition }, policy);
     if (!addContext.eligible) return { ...actualDecision, waveExpiryB11TakeoverAdd: addContext };
 
@@ -1339,9 +1426,17 @@ function evaluateWaveCandidateRequest(idx, full, prevPos, context) {
     );
     requestedPosition = marketGate.position;
 
+    const isCriticalExit = [EXIT_STATE.HARD, EXIT_STATE.STRONG].includes(getExitStateCode(actualDecision.exit))
+        || hasSignalStateFlag(meta, 'avoid-or-break');
     const rejection = getWaveRejectionProtectionContext(idx, full, meta, prevPos, requestedPosition, policy, {
+        risk: actualDecision.risk,
+        exit: actualDecision.exit,
+        market: actualDecision.market,
         trendRegime: actualDecision.trendRegime,
-        waveContext: actualDecision.waveContext
+        waveContext: actualDecision.waveContext,
+        targetStrength: actualDecision.targetStrength,
+        positionCap,
+        isCriticalExit
     });
     if (Number.isFinite(Number(rejection.targetPosition))) {
         requestedPosition = Math.min(requestedPosition, Number(rejection.targetPosition));
@@ -1477,9 +1572,16 @@ function getWaveRegimeQualification(idx, full, meta, waveContext, rawSignals, st
     const downRepairGroupsReady = freshGroups.length >= Math.max(2, Number(policy?.down?.minimumRepairGroups) || 2);
     // 下跌/过渡首次建仓资格必须由当日实证支撑：贴近支撑、当日新下跌入场信号、或当日新增≥2个计分组。
     // 仅凭窗口内历史记分信号（scoredDownSignal）不再单独放行——那批建仓当日无新证据，两日破位率最高。
-    const downQualified = scoreReady
+    const transitionDownQualified = scoreReady
         && hasDownRepairSignal
         && (nearSupport || downSignal || downRepairGroupsReady);
+    const ma5 = Number(state.indicators?.ma?.[5]?.[idx]);
+    const hasDeepReversalAnchor = freshBuySignals.some(signal => ['B9', 'B16', 'B17', 'B19'].includes(signal))
+        || multiTimeframeProbeQualified;
+    const downStabilized = freshBuySignals.length > 0
+        && (!Number.isFinite(open) || close >= open)
+        && (hasDeepReversalAnchor || !Number.isFinite(ma5) || close >= ma5);
+    const downQualified = transitionDownQualified && downStabilized;
     const boxSupport = Number(waveContext?.boxSupport);
     const edgeTolerance = atr14 * Math.max(0.1, Number(policy?.box?.edgeToleranceAtr) || 0.75);
     const rangeSignal = freshBuySignals.some(signal => (policy?.range?.entrySignals || []).includes(signal));
@@ -1507,6 +1609,7 @@ function getWaveRegimeQualification(idx, full, meta, waveContext, rawSignals, st
         downRepairQualified: downQualified && !nearSupport,
         rangeQualified,
         upQualified,
+        transitionDownQualified,
         weeklyDoubleBottom,
         multiTimeframeProbeQualified
     };
@@ -1518,7 +1621,7 @@ function isWaveEntryRegimeQualified(waveContext, qualification) {
         || (waveContext.regime === 'down' ? qualification.downQualified || qualification.shortRepairQualified
             : (waveContext.regime === 'range' ? qualification.rangeQualified
                 : (waveContext.regime === 'up' ? qualification.upQualified
-                    : (waveContext.regime === 'transition' ? qualification.downQualified || qualification.rangeQualified || qualification.shortRepairQualified : false)))));
+                    : (waveContext.regime === 'transition' ? (qualification.transitionDownQualified ?? qualification.downQualified) || qualification.rangeQualified || qualification.shortRepairQualified : false)))));
 }
 
 function getWaveGovernedAction(position, prevPos, candidate) {
@@ -1683,7 +1786,7 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
     const waveContext = candidate?.waveContext;
     if (!waveContext?.inScope) return candidate;
     const policy = strategy.waveRegimePolicy;
-    const meta = getSignalMeta(idx, full, indicators);
+    const meta = context ? getWaveContextSignalMeta(context) : getSignalMeta(idx, full, indicators);
     const rawSignals = full?.[idx]?._signals || [];
     const previousLifecycle = full?.[idx - 1]?._decision?.waveContext?.lifecycle;
     const item = full?.[idx] || {};
@@ -1864,9 +1967,16 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
     } else if (prevPos <= 0 && position > 0) {
         const eventRecovery = ['released','recovery_started','recovery_hold'].includes(candidate?.waveRejectionProtection?.status)
             && candidate?.waveRejectionProtection?.allowRecoveryIncrease !== false;
+        const rangeBoxFloorSatisfied = waveContext?.regime !== 'range'
+            || !waveContext?.box?.valid
+            || strategy?.waveRegimePolicy?.range?.defenseUsesBoxLowerEdge !== true
+            || !Number.isFinite(Number(waveContext?.boxSupport))
+            || Number(waveContext.boxSupport) <= 0
+            || close >= Number(waveContext.boxSupport);
         const multiTimeframeProbe = qualification.multiTimeframeProbeQualified;
-        const regimeQualified = isWaveEntryRegimeQualified(waveContext, qualification)
-            || (eventRecovery && !newTradeEntry && !matureProfitStaleReset);
+        const regimeQualified = (isWaveEntryRegimeQualified(waveContext, qualification)
+            || (eventRecovery && !newTradeEntry && !matureProfitStaleReset))
+            && rangeBoxFloorSatisfied;
         const defense = getWaveEntryDefenseContext(idx, full, waveContext, rawSignals, strategy, {
             freshEventRecovery: eventRecovery || matureProfitStaleReset
         });
@@ -1957,6 +2067,16 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
             lifecycle.hardDefense = Number(pivot.value);
             lifecycle.supportSource = 'confirmed-pivot-ratchet';
         }
+        const entryCloseVal = Number(lifecycle?.entryClose);
+        const breakevenFloor = Number.isFinite(entryCloseVal) && entryCloseVal > 0
+            ? Number((entryCloseVal * 1.01).toFixed(4))
+            : NaN;
+        if (lifecycle && Number.isFinite(breakevenFloor) && close >= entryCloseVal * 1.15
+            && breakevenFloor > Number(lifecycle.hardDefense)
+            && breakevenFloor < close && breakevenFloor <= close - ratchetBuffer) {
+            lifecycle.hardDefense = breakevenFloor;
+            lifecycle.supportSource = 'profit-breakeven-ratchet';
+        }
         // 实际记录的箱体才要求回踩；最初的下跌/过渡标签不限制后续趋势升级。
         updateWaveBoxRetestLifecycle(lifecycle, idx, item, waveContext);
         const breakoutPressure = Number(lifecycle?.breakoutPressure);
@@ -1966,8 +2086,17 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
         const differentFreshGroup = qualification.freshGroups.some(group => !(lifecycle?.entrySignalGroups || []).includes(group));
         const rangeConfirm = waveContext.regime === 'range' && prevPos === 30 && entryAge >= 2
             && differentFreshGroup && close >= Math.max(ma20 || -Infinity, previousHigh || -Infinity) && close >= Number(waveContext.boxSupport);
+        const ma60 = Number(indicators?.ma?.[60]?.[idx]);
+        const ma20FiveDaysAgo = Number(indicators?.ma?.[20]?.[idx - 5]);
+        const completeBullMA = [ma20, ma60, ma20FiveDaysAgo].every(Number.isFinite)
+            && ma20 > ma60 && ma20 >= ma20FiveDaysAgo;
+        const upBreakoutConfirm = completeBullMA
+            && rawSignals.some(signal => (policy?.up?.trendSignals || []).includes(signal))
+            && !rawSignals.some(signal => ['W1', 'W2', 'W3', 'W4'].includes(signal))
+            && (!boxRetestRequired || lifecycle?.breakoutRetested);
         const upConfirm = waveContext.regime === 'up' && prevPos === 30 && entryAge >= 2
-            && rawSignals.some(signal => (policy?.up?.confirmationSignals || []).includes(signal)) && close >= ma20;
+            && (rawSignals.some(signal => (policy?.up?.confirmationSignals || []).includes(signal)) || upBreakoutConfirm)
+            && close >= ma20;
         const upTrend = waveContext.regime === 'up'
             && (candidate?.wavePositionStage?.stage === 'trend' || position >= 80)
             && rawSignals.some(signal => (policy?.up?.trendSignals || []).includes(signal))
@@ -2088,7 +2217,7 @@ function assertWavePositionRequest(request, context) {
     }
     if (!context) return;
     const sources = getWaveEvaluationSources(context);
-    const meta = getSignalMeta(context.index,sources.full,sources.indicators);
+    const meta = getWaveContextSignalMeta(context);
     const wave = getWaveContextForEvaluation(context,context.policy);
     const defense = getWaveEffectiveDefense(wave,context.previousState.holding,context.policy);
     // 复合高危、冷静期与实际硬防守不得只依赖候选自报；单独L3/L10仍保留现行观察例外。
@@ -2106,6 +2235,41 @@ function assertWavePositionRequest(request, context) {
         throw new Error('建仓请求缺少本轮可追溯生命周期');
     }
 }
+function getWaveHighProfitBlowoffExitContext(idx, full, prevPos, decision, strategy = STRATEGY) {
+    const config = strategy?.waveHighProfitBlowoffExit;
+    if (!config || state.strategy !== '波段抄底型' || state.mode !== 'stock' || state.period !== 'daily'
+        || prevPos <= 0 || !(Number(decision?.position) > 0)) return null;
+    const entryClose = Number(decision?.waveContext?.lifecycle?.entryClose);
+    if (!(entryClose > 0)) return null;
+    const bar = full?.[idx];
+    if (!bar) return null;
+    const high = Number(bar.high), low = Number(bar.low), close = Number(bar.close);
+    if (![high, low, close].every(Number.isFinite) || !(high > low) || !(close > 0)) return null;
+    const profitRatio = close / entryClose - 1;
+    const lookback = Math.max(1, Number(config.pressureLookbackDays) || 20);
+    const priorRows = full.slice(Math.max(0, idx - lookback), idx);
+    const prior20High = priorRows.length ? Math.max(...priorRows.map(row => Number(row?.high) || 0)) : 0;
+    const volumeRows = full.slice(Math.max(0, idx - 5), idx);
+    const averageVolume = volumeRows.length
+        ? volumeRows.reduce((sum, row) => sum + (Number(row?.vol) || 0), 0) / volumeRows.length : 0;
+    const effectiveVolume = typeof getEffectiveDailyBarVolume === 'function'
+        ? getEffectiveDailyBarVolume(bar)
+        : (Number(bar.vol) || 0);
+    const volumeRatio = averageVolume > 0 ? effectiveVolume / averageVolume : 0;
+    const givebackRangeRatio = (high - close) / (high - low);
+    const matched = profitRatio >= Number(config.minimumCloseProfitRatio)
+        && volumeRatio >= Number(config.minimumVolumeRatio)
+        && prior20High > 0 && high >= prior20High * Number(config.pressureToleranceRatio)
+        && givebackRangeRatio >= Number(config.minimumGivebackRangeRatio);
+    if (!matched) return null;
+    const reason = `浮盈${(profitRatio * 100).toFixed(1)}%、量比${volumeRatio.toFixed(2)}，触及近${lookback}日压力后冲高回落，止盈离场`;
+    return {
+        applied: true, date: bar.date || '', index: idx, previousPosition: prevPos,
+        nativePosition: Number(decision.position), entryClose, high, low, close,
+        profitRatio, volumeRatio, prior20High, givebackRangeRatio,
+        closeLocation: (close - low) / (high - low), reason
+    };
+}
 function finalizeWaveDecisionState(idx, full, prevPos, decision, context = null) {
     if (decision?.kind === 'wave-position-request') {
         context = context || getWaveEvaluationContext(idx,full,prevPos);
@@ -2115,7 +2279,56 @@ function finalizeWaveDecisionState(idx, full, prevPos, decision, context = null)
     }
     if (!decision?.waveContext?.inScope) return decision;
     context = context || getWaveEvaluationContext(idx,full,prevPos);
-    const position = Number(decision.position) || 0;
+    let position = Number(decision.position) || 0;
+    const blowoffExit = position > 0
+        ? getWaveHighProfitBlowoffExitContext(idx, full, prevPos, decision, context?.policy || STRATEGY)
+        : null;
+    if (blowoffExit?.applied) {
+        const priorLifecycle = decision.waveContext?.lifecycle;
+        const blowoffProtection = {
+            active: true,
+            status: 'triggered',
+            eventType: 'mature_profit_rejection',
+            triggerDay: idx,
+            triggerDate: full?.[idx]?.date || blowoffExit.date || '',
+            triggerHigh: blowoffExit.high,
+            triggerLow: blowoffExit.low,
+            triggerClose: blowoffExit.close,
+            recoveryCloseLevel: blowoffExit.close,
+            entryDay: Number.isInteger(priorLifecycle?.entryDay) ? priorLifecycle.entryDay : null,
+            entryDate: priorLifecycle?.entryDate || '',
+            entryClose: blowoffExit.entryClose,
+            sourcePosition: prevPos,
+            targetPosition: 0,
+            recoveryPending: false,
+            recoveryHoldRemaining: 0,
+            reentryRoute: null,
+            allowRecoveryIncrease: false,
+            highProfitBlowoffExit: blowoffExit
+        };
+        position = 0;
+        const { appliedPeakCap: _unusedPeakCap, ...priorWaveContext } = decision.waveContext || {};
+        decision = { ...decision, position: 0,
+            exit: createExitState(EXIT_STATE.STRONG, blowoffExit.reason),
+            waveRejectionProtection: blowoffProtection,
+            waveContext: {
+                ...priorWaveContext,
+                lifecycle: null,
+                stage: 'flat',
+                positionLayer: 0,
+                effectiveDefense: null,
+                frozenLocalDefense: null,
+                frozenHardDefense: null,
+                entryDefense: null,
+                entryDefenseSource: '',
+                supportSource: '',
+                blockReason: '',
+                mainEvent: blowoffExit.reason,
+                nextCondition: '高浮盈冲高回落止盈后先观察至少2个交易日，待新回踩或恢复条件满足后再评估试探仓'
+            },
+            positionDriver: [decision.positionDriver, blowoffExit.reason].filter(Boolean).join('；'),
+            waveHighProfitBlowoffExit: blowoffExit };
+    }
     const wave = decision.waveContext;
     const lifecycle = position > 0 && wave.lifecycle ? { ...wave.lifecycle,
         stage: position >= 80 ? 'trend' : position >= 50 ? 'confirmation' : 'entry', positionLayer: position
@@ -2149,14 +2362,10 @@ function finalizeWaveDecisionState(idx, full, prevPos, decision, context = null)
         }
     }
     if (position <= 0) {
+        const closeDate = full?.[idx]?.date || '';
         for (const key of ['waveMA20PullbackObservation', 'waveExpiryHandoff']) {
-            const observation = decision[key];
-            if (observation?.applied || observation?.forceHold || observation?.forceExit) {
-                result[key] = { ...observation, applied: false, forceHold: false, targetPosition: 0,
-                    ...(observation.shortRepairApplied && { shortRepairApplied: false }),
-                    status: observation.forceExit ? 'expired' : 'closed', endDay: idx, endDate: full?.[idx]?.date || '',
-                    reason: observation.forceExit ? observation.reason : (wave.mainEvent || '最终仓位归零，本轮观察结束') };
-            }
+            const closedObservation = closeWaveObservationOnFlat(decision[key], idx, closeDate, wave.mainEvent);
+            if (closedObservation) result[key] = closedObservation;
         }
         if (decision.waveL10TrendHandoff) result.waveL10TrendHandoff = {
             ...decision.waveL10TrendHandoff, applied: false, targetPosition: 0
@@ -2201,9 +2410,22 @@ function computeDecisionForIndex(idx, full, prevPos) {
     if (inScope && governed?.kind !== 'wave-position-request') recordWaveApproval(context,approved);
     const decision = finalizeWaveDecisionState(idx, full, prevPos,approved,context);
     if (decision) decision._marketContextKey = getMarketContextKey();
-    return decision?.waveContext?.inScope
-        ? { ...decision, waveGovernanceVersion: WAVE_GOVERNANCE_VERSION, waveRecoveryVersion: WAVE_RECOVERY_STATE_VERSION, waveDecisionStateVersion: WAVE_DECISION_STATE_VERSION }
-        : (decision ? { ...decision, actionCode:getDecisionActionCode(decision), exitStateCode:getExitStateCode(decision.exit) } : decision);
+    if (decision?.waveContext?.inScope) {
+        const stamped = { ...decision, waveGovernanceVersion: WAVE_GOVERNANCE_VERSION, waveRecoveryVersion: WAVE_RECOVERY_STATE_VERSION, waveDecisionStateVersion: WAVE_DECISION_STATE_VERSION };
+        if (activeCalculationFacts?.full === full && context?.scope && stamped.waveState) {
+            activeCalculationFacts.lastCommittedDecision = {
+                decisionRef: stamped,
+                strategy: context.scope.strategy,
+                mode: context.scope.mode,
+                period: context.scope.period,
+                symbol: context.scope.symbol,
+                position: stamped.position,
+                waveState: stamped.waveState
+            };
+        }
+        return stamped;
+    }
+    return decision ? { ...decision, actionCode:getDecisionActionCode(decision), exitStateCode:getExitStateCode(decision.exit) } : decision;
 }
 
 function isCurrentDecisionMarketContext(decision, marketKey = getMarketContextKey()) {
@@ -2276,7 +2498,8 @@ function buildIndicatorKeyForData(id, period, strategy, data) {
     if(!data || !data.length) return ''; const last = data[data.length - 1];
     const dataSig = data.map((item, idx) => {
         item = item || {};
-        return [idx, item.date || '', item.open, item.high, item.low, item.close, item.vol, item.amt].join(':');
+        const liveQuoteStamp = item._isLive && item.quoteTime ? `:${item.quoteTime}` : '';
+        return [idx, item.date || '', item.open, item.high, item.low, item.close, item.vol, item.amt].join(':') + liveQuoteStamp;
     }).join('|');
     // 策略参数也是决策缓存依赖；本地规则更新不能复用同一行情下的旧买卖点。
     const strategySignature = hashString32(JSON.stringify(STRATEGIES[strategy] || {}));
@@ -2286,7 +2509,7 @@ function buildIndicatorKeyForData(id, period, strategy, data) {
 // 帧间检查只读引用与小依赖；完整内容指纹仍在起点和提交前核对。
 function getCalculationTailSignature(data) {
     const row = data?.[data.length - 1] || {};
-    return JSON.stringify([row.date,row.open,row.high,row.low,row.close,row.vol,row.amt,row._isLive,row._isCachedLive]);
+    return JSON.stringify([row.date,row.open,row.high,row.low,row.close,row.vol,row.amt,row._isLive,row._isCachedLive,row._isLive ? (row.quoteTime || '') : '']);
 }
 function createCalculationInputGuard(id, period, strategy, data) {
     return { id,period,strategy,data,length:data.length,
@@ -2412,11 +2635,36 @@ function resetIndicatorState() {
 let currentCalculationCoordinator = null;
 let currentCalculationReadyGuard = null;
 let activeCalculationFacts = null;
+function encodeCalculationFactArgs(task, args) {
+    if (!Array.isArray(args) || !args.length) return '';
+    let key = '';
+    const activeWavePolicy = task.policyCache?.strategyRef?.waveRegimePolicy;
+    const snapshotWavePolicy = task.policyCache?.snapshot?.waveRegimePolicy;
+    for (let i = 0; i < args.length; i++) {
+        if (i > 0) key += ',';
+        const arg = args[i];
+        if (arg === null || typeof arg !== 'object') {
+            key += String(arg);
+        } else if ((activeWavePolicy && arg === activeWavePolicy) || (snapshotWavePolicy && arg === snapshotWavePolicy)) {
+            key += '@wavePolicy';
+        } else if ((activeWavePolicy?.box && arg === activeWavePolicy.box) || (snapshotWavePolicy?.box && arg === snapshotWavePolicy.box)) {
+            key += '@waveBox';
+        } else if (!Array.isArray(arg) && Object.keys(arg).length === 0) {
+            key += '{}';
+        } else {
+            key += JSON.stringify(arg);
+        }
+    }
+    return key;
+}
 function getCalculationFact(full, name, args, compute) {
     const task=activeCalculationFacts;
     if (!task || task.full !== full) return compute();
-    const key=name+'|'+JSON.stringify(args);
-    if (!task.cache.has(key)) task.cache.set(key,compute());
+    const key=name+'|'+encodeCalculationFactArgs(task, args);
+    if (!task.cache.has(key)) {
+        if (task.cache.size >= 512) task.cache.delete(task.cache.keys().next().value);
+        task.cache.set(key,compute());
+    }
     return task.cache.get(key);
 }
 function cancelCurrentCalculation(reason = 'superseded') {
@@ -2649,7 +2897,6 @@ function* updateIndicatorSteps(incrementalIdx = -1, sliceMs = 0, canCommit = nul
     let decisionRows = 0;
     const signalBreakdown = { contextMs: 0, ruleMs: {}, ruleChecks: {}, ruleHits: {} };
     for(let i = shouldFullRebuild ? 0 : rebuildStart; i < full.length; i++) {
-        activeCalculationFacts?.cache.clear();
         // 中段旧规则会影响后续仓位；即使后段已经盖着新戳，也须沿同一条链重算。
         if (!outdatedWaveRules && !isMarketOnlyMutation && full[i]?._signals && full[i]._signalVersion === SIGNAL_VERSION && full[i]._strategy === state.strategy
             && full[i]._decision && isCurrentDecisionGovernanceVersion(full[i]._decision)) {
@@ -2674,6 +2921,7 @@ function* updateIndicatorSteps(incrementalIdx = -1, sliceMs = 0, canCommit = nul
             decisionRows += 1;
             prevPos = full[i]._decision.position;
             if (sliceMs && performance.now() - sliceStarted >= sliceMs) {
+                if (activeCalculationFacts) activeCalculationFacts.policyCache = null;
                 yield i;
                 sliceStarted = performance.now();
             }

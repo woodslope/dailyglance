@@ -223,12 +223,57 @@ function calculateBollinger(data, idx) {
     return { middle: avg, upper: avg + 2 * std, lower: avg - 2 * std }; 
 }
 
+const NATIVE_CONVERT_DAILY_TO_WEEKLY = typeof convertDailyToWeekly === 'function'
+    && typeof appendDailyBarToWeeklySeries === 'function'
+    && typeof getTradingWeekKey === 'function'
+    ? convertDailyToWeekly
+    : null;
+
+function appendImmutableDailyBarToWeeklyCursor(cursor, d) {
+    if (!d) return cursor.weeks;
+    const weekKey = getTradingWeekKey(d.date);
+    const weeks = cursor.weeks;
+    if (!weeks.length || cursor.lastWeekKey !== weekKey) {
+        weeks.push({ date: d.date, open: d.open, high: d.high, low: d.low, close: d.close, vol: d.vol, amt: d.amt });
+        cursor.lastWeekKey = weekKey;
+        return weeks;
+    }
+    const currentWeek = weeks[weeks.length - 1];
+    weeks[weeks.length - 1] = {
+        date: d.date,
+        open: currentWeek.open,
+        high: Math.max(currentWeek.high, d.high),
+        low: Math.min(currentWeek.low, d.low),
+        close: d.close,
+        vol: currentWeek.vol + d.vol,
+        amt: currentWeek.amt + d.amt
+    };
+    return weeks;
+}
+
 function getCalendarWeeksUntil(full, idx) {
     if (!full || idx < 0) return [];
     if (state.period === 'weekly') return full.slice(0, idx + 1);
     const targetDate = full[idx]?.date || '';
     const cachedWeeks = state.weeklyData?.[state.id];
     if (targetDate && cachedWeeks?.length && cachedWeeks[cachedWeeks.length - 1]?.date === targetDate) return cachedWeeks;
+    const clampedEnd = Math.min(idx, full.length - 1);
+    if (NATIVE_CONVERT_DAILY_TO_WEEKLY
+        && convertDailyToWeekly === NATIVE_CONVERT_DAILY_TO_WEEKLY
+        && typeof activeCalculationFacts === 'object'
+        && activeCalculationFacts
+        && activeCalculationFacts.full === full) {
+        let cursor = activeCalculationFacts.weeklyCursor;
+        if (!cursor || cursor.idx > clampedEnd) {
+            cursor = { idx: -1, lastWeekKey: '', weeks: [] };
+            activeCalculationFacts.weeklyCursor = cursor;
+        }
+        for (let k = cursor.idx + 1; k <= clampedEnd; k++) {
+            appendImmutableDailyBarToWeeklyCursor(cursor, full[k]);
+        }
+        cursor.idx = clampedEnd;
+        return cursor.weeks;
+    }
     return convertDailyToWeekly(full.slice(0, idx + 1));
 }
 
@@ -247,8 +292,28 @@ function getWeeklySupportFromSeries(weeks) {
 function buildWeeklySignalContexts(full) {
     if (!Array.isArray(full) || !full.length) return [];
     const weeks = [];
+    let lastWeekKey = '';
+    const useFastWeekKey = Boolean(NATIVE_CONVERT_DAILY_TO_WEEKLY && convertDailyToWeekly === NATIVE_CONVERT_DAILY_TO_WEEKLY);
     return full.map((item, idx) => {
-        appendDailyBarToWeeklySeries(weeks, item);
+        if (useFastWeekKey) {
+            if (item) {
+                const weekKey = getTradingWeekKey(item.date);
+                if (!weeks.length || lastWeekKey !== weekKey) {
+                    weeks.push({ date: item.date, open: item.open, high: item.high, low: item.low, close: item.close, vol: item.vol, amt: item.amt });
+                    lastWeekKey = weekKey;
+                } else {
+                    const currentWeek = weeks[weeks.length - 1];
+                    currentWeek.date = item.date;
+                    currentWeek.high = Math.max(currentWeek.high, item.high);
+                    currentWeek.low = Math.min(currentWeek.low, item.low);
+                    currentWeek.close = item.close;
+                    currentWeek.vol += item.vol;
+                    currentWeek.amt += item.amt;
+                }
+            }
+        } else {
+            appendDailyBarToWeeklySeries(weeks, item);
+        }
         return {
             wd: getWeeklyData(full, idx, weeks),
             weeklySupport: getWeeklySupportFromSeries(weeks),
@@ -544,12 +609,40 @@ function getWavePeakContext(idx, full, ind, meta = null) {
     };
 }
 
+const INTRADAY_VOLUME_FULL_MINUTES = 240;
+const INTRADAY_VOLUME_MIN_ELAPSED_MINUTES = 15;
+
+function getIntradayElapsedTradingMinutes(bar) {
+    if (!bar || !bar._isLive || state.period === 'weekly') return null;
+    if (bar.quoteDateSource && bar.quoteDateSource !== 'api') return null;
+    const match = /(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(bar.quoteTime || '').trim());
+    if (!match) return null;
+    if (bar.date && match[1] !== bar.date) return null;
+    const totalSeconds = Number(match[2]) * 3600 + Number(match[3]) * 60 + Number(match[4]);
+    if (!Number.isFinite(totalSeconds) || totalSeconds < 9 * 3600 + 30 * 60) return null;
+    if (totalSeconds >= 15 * 3600) return INTRADAY_VOLUME_FULL_MINUTES;
+    if (totalSeconds <= 11 * 3600 + 30 * 60) {
+        return (totalSeconds - (9 * 3600 + 30 * 60)) / 60;
+    }
+    if (totalSeconds <= 13 * 3600) return 120;
+    return 120 + (totalSeconds - 13 * 3600) / 60;
+}
+
+function getEffectiveDailyBarVolume(bar) {
+    const rawVol = Number(bar?.vol) || 0;
+    if (!(rawVol > 0) || !bar?._isLive) return rawVol;
+    const elapsedMinutes = getIntradayElapsedTradingMinutes(bar);
+    if (!Number.isFinite(elapsedMinutes) || elapsedMinutes >= INTRADAY_VOLUME_FULL_MINUTES) return rawVol;
+    const clampedMinutes = Math.max(INTRADAY_VOLUME_MIN_ELAPSED_MINUTES, elapsedMinutes);
+    return rawVol * (INTRADAY_VOLUME_FULL_MINUTES / clampedMinutes);
+}
+
 function checkVolumePriceStalling(ctx) {
     if (ctx.idx < 60 || !ctx.item || !ctx.prev) return false;
     const prevHigh20 = ctx.high20;
     if (!prevHigh20 || prevHigh20 === Infinity) return false;
 
-    const currentVol = ctx.item.vol || 0;
+    const currentVol = getEffectiveDailyBarVolume(ctx.item);
     const prevVolWindow = ctx.full.slice(Math.max(0, ctx.idx - 5), ctx.idx).filter(Boolean);
     const avgPrevVol = prevVolWindow.length
         ? prevVolWindow.reduce((sum, item) => sum + (item.vol || 0), 0) / prevVolWindow.length
@@ -582,7 +675,7 @@ function checkVolumeRiseDivergence(ctx) {
     const avgVol = (start, end) => {
         let sum = 0, count = 0;
         for (let i = start; i <= end; i++) {
-            const vol = ctx.full[i]?.vol || 0;
+            const vol = getEffectiveDailyBarVolume(ctx.full[i]);
             if (vol > 0) { sum += vol; count++; }
         }
         return count ? sum / count : 0;
@@ -633,7 +726,16 @@ class SignalContext {
         this.prevDif = ind.macd?.diff?.[idx-1]; this.prevDea = ind.macd?.dea?.[idx-1];
         this.rsiVal = ind.rsi?.val?.[idx] || 50; this.prevRsi = ind.rsi?.val?.[idx-1] || 50;
     }
-    get volRatio() { if(this._volRatio !== undefined) return this._volRatio; const volSum = this.full.slice(Math.max(0, this.idx - 4), this.idx + 1).reduce((s, d) => s + (d?.vol || 0), 0); return (this._volRatio = (this.item.vol || 0) / (volSum / 5)); }
+    get volRatio() {
+        if (this._volRatio !== undefined) return this._volRatio;
+        const effectiveTodayVol = getEffectiveDailyBarVolume(this.item);
+        if (!(effectiveTodayVol > 0)) return (this._volRatio = 0);
+        const priorRows = this.full.slice(Math.max(0, this.idx - 5), this.idx);
+        const priorAvg = priorRows.length
+            ? priorRows.reduce((s, d) => s + (Number(d?.vol) || 0), 0) / priorRows.length
+            : 0;
+        return (this._volRatio = priorAvg > 0 ? effectiveTodayVol / priorAvg : 0);
+    }
     get isLongToday() { return this.ma5 && this.ma10 && this.ma20 && this.ma60 && this.ma5 > this.ma10 && this.ma10 > this.ma20 && this.ma20 > this.ma60; }
     get isLongPrev() { return this.prevMa5 && this.prevMa10 && this.prevMa20 && this.prevMa60 && this.prevMa5 > this.prevMa10 && this.prevMa10 > this.prevMa20 && this.prevMa20 > this.prevMa60; }
     get lookback20() { return this._lb20 || (this._lb20 = this.full.slice(Math.max(0, this.idx - 20), this.idx)); }
@@ -654,6 +756,79 @@ class SignalContext {
     get consecutiveBullish() { if(this._cb !== undefined) return this._cb; let c = 0; for(let i = this.idx - 1; i >= Math.max(0, this.idx - 5); i--) { if(this.full[i]?.close > this.full[i]?.open) c++; else break; } return (this._cb = c); }
 }
 
+function isLocalPriceSwingLow(full, day, pivotDays = 1) {
+    const low = Number(full?.[day]?.low);
+    if (!Number.isFinite(low) || low <= 0) return false;
+    let strictSide = false;
+    for (let offset = 1; offset <= pivotDays; offset++) {
+        const left = Number(full?.[day - offset]?.low);
+        const right = Number(full?.[day + offset]?.low);
+        if (!Number.isFinite(left) || !Number.isFinite(right) || left < low || right < low) return false;
+        if (left > low || right > low) strictSide = true;
+    }
+    return strictSide;
+}
+
+function isLocalPriceSwingHigh(full, day, pivotDays = 1) {
+    const high = Number(full?.[day]?.high);
+    if (!Number.isFinite(high) || high <= 0) return false;
+    let strictSide = false;
+    for (let offset = 1; offset <= pivotDays; offset++) {
+        const left = Number(full?.[day - offset]?.high);
+        const right = Number(full?.[day + offset]?.high);
+        if (!Number.isFinite(left) || !Number.isFinite(right) || left > high || right > high) return false;
+        if (left < high || right < high) strictSide = true;
+    }
+    return strictSide;
+}
+
+// B9/L10 双谷底背离与双峰顶背离：要求至少间隔5根K线的前确认局部极值、零轴对应符号及中间段DIF回摆，剔除前日极值同义反复与同波段单边钝化。
+function checkMacdBullishDivergence(ctx) {
+    if (!(ctx.lookback30.length > 0 && ctx.dif > ctx.prevDif)) return false;
+    const itemLow = Number(ctx.item?.low);
+    if (!Number.isFinite(itemLow) || itemLow > Math.min(...ctx.lookback30.map(d => d?.low || 0))) return false;
+    const idx = ctx.idx, full = ctx.full, diffs = ctx.ind?.macd?.diff;
+    if (!Array.isArray(diffs)) return false;
+    const curLegMinDif = Math.min(Number(ctx.dif), Number(ctx.prevDif));
+    if (!Number.isFinite(curLegMinDif)) return false;
+    const pivotDays = 1, windowStart = Math.max(pivotDays, idx - 30), lastDay1 = idx - 5;
+    for (let day1 = lastDay1; day1 >= windowStart; day1--) {
+        if (!isLocalPriceSwingLow(full, day1, pivotDays)) continue;
+        const dif1 = Math.min(...[diffs[day1 - 1], diffs[day1], diffs[day1 + 1]].map(Number).filter(Number.isFinite));
+        if (!Number.isFinite(dif1) || !(dif1 < 0) || !(curLegMinDif > dif1)) continue;
+        let maxMidDif = -Infinity;
+        for (let k = day1 + 1; k < idx; k++) {
+            const d = Number(diffs[k]);
+            if (Number.isFinite(d) && d > maxMidDif) maxMidDif = d;
+        }
+        if (maxMidDif > curLegMinDif) return true;
+    }
+    return false;
+}
+
+function checkMacdBearishDivergence(ctx) {
+    if (!(ctx.lookback30.length > 0 && ctx.dif < ctx.prevDif)) return false;
+    const itemHigh = Number(ctx.item?.high);
+    if (!Number.isFinite(itemHigh) || itemHigh < Math.max(...ctx.lookback30.map(d => d?.high || 0))) return false;
+    const idx = ctx.idx, full = ctx.full, diffs = ctx.ind?.macd?.diff;
+    if (!Array.isArray(diffs)) return false;
+    const curLegMaxDif = Math.max(Number(ctx.dif), Number(ctx.prevDif));
+    if (!Number.isFinite(curLegMaxDif)) return false;
+    const pivotDays = 1, windowStart = Math.max(pivotDays, idx - 30), lastDay1 = idx - 5;
+    for (let day1 = lastDay1; day1 >= windowStart; day1--) {
+        if (!isLocalPriceSwingHigh(full, day1, pivotDays)) continue;
+        const dif1 = Math.max(...[diffs[day1 - 1], diffs[day1], diffs[day1 + 1]].map(Number).filter(Number.isFinite));
+        if (!Number.isFinite(dif1) || !(dif1 > 0) || !(curLegMaxDif < dif1)) continue;
+        let minMidDif = Infinity;
+        for (let k = day1 + 1; k < idx; k++) {
+            const d = Number(diffs[k]);
+            if (Number.isFinite(d) && d < minMidDif) minMidDif = d;
+        }
+        if (minMidDif < curLegMaxDif) return true;
+    }
+    return false;
+}
+
 const SIGNAL_RULES = [
     { id: 'B1', check: ctx => ctx.isLongToday && !ctx.isLongPrev },
     { id: 'B2', check: ctx => ctx.prevDif <= ctx.prevDea && ctx.dif > ctx.dea },
@@ -663,7 +838,7 @@ const SIGNAL_RULES = [
     { id: 'B6', check: ctx => ctx.item.low <= ctx.ma20 && ctx.item.close >= ctx.ma20 && ctx.shadowBelow >= ctx.body * 1.5 && ctx.volRatio < SYS_CONFIG.VOL_SHRINK_RATIO },
     { id: 'B7', check: ctx => ctx.prevRsi <= 30 && ctx.rsiVal > 30 },
     { id: 'B8', check: ctx => ctx.kdj && ctx.kdj.prevK <= ctx.kdj.prevD && ctx.kdj.K > ctx.kdj.D },
-    { id: 'B9', check: ctx => ctx.lookback30.length > 0 && ctx.item.low <= Math.min(...ctx.lookback30.map(d=>d?.low||0)) && ctx.dif > Math.min(...(ctx.ind.macd?.diff?.slice(Math.max(0,ctx.idx-30),ctx.idx)||[])) && ctx.dif > ctx.prevDif },
+    { id: 'B9', check: ctx => checkMacdBullishDivergence(ctx) },
     { id: 'B10', check: ctx => ctx.ma20 && ctx.ma60 && ctx.ma20 > ctx.ma60 && ctx.prevMa20 <= ctx.prevMa60 },
     { id: 'B11', check: ctx => ctx.item.low <= ctx.ma20 && ctx.item.close > ctx.ma20 && ctx.item.close > ctx.item.open && ctx.ma20 > ctx.prevMa20 },
     { id: 'B12', check: ctx => ctx.dif > 0 && ctx.dea > 0 && ctx.prevDif <= ctx.prevDea && ctx.dif > ctx.dea },
@@ -682,13 +857,13 @@ const SIGNAL_RULES = [
     { id: 'L3', check: ctx => ctx.prevDif >= ctx.prevDea && ctx.dif < ctx.dea },
     { id: 'L4', check: ctx => ctx.prev && ctx.prev.close >= ctx.prevMa20 && ctx.item.close < ctx.ma20 && ctx.volRatio > SYS_CONFIG.VOL_SURGE_RATIO },
     { id: 'L5', check: ctx => ctx.prev && ctx.prev.close > ctx.prev.open && ctx.item.close < ctx.item.open && ctx.item.open > ctx.prev.close && ctx.item.close < ctx.prev.open },
-    { id: 'L6', check: ctx => ctx.consecutiveBullish >= 3 && ctx.item.close < ctx.item.open && ctx.volRatio > 1.2 },
+    { id: 'L6', check: ctx => ctx.consecutiveBullish >= 3 && ctx.item.close < ctx.item.open && ctx.volRatio > 1.26 },
     { id: 'L7', check: ctx => ctx.prevRsi >= 70 && ctx.rsiVal < 70 },
     { id: 'L8', check: ctx => ctx.boll && ctx.item.high >= ctx.boll.upper && ctx.item.close < ctx.boll.upper && ctx.item.close < ctx.item.open },
     { id: 'L9', check: ctx => ctx.state.period !== 'weekly' && checkConfirmedHighPullback(ctx.full, ctx.ind, ctx.idx, ctx.high20, ctx.prev) },
-    { id: 'L10', check: ctx => ctx.lookback30.length > 0 && ctx.item.high >= Math.max(...ctx.lookback30.map(d=>d?.high||0)) && ctx.dif < Math.max(...(ctx.ind.macd?.diff?.slice(Math.max(0,ctx.idx-30),ctx.idx)||[])) && ctx.dif < ctx.prevDif },
+    { id: 'L10', check: ctx => checkMacdBearishDivergence(ctx) },
     { id: 'W1', check: ctx => ctx.ma60 > 0 && (ctx.item.close - ctx.ma60) / ctx.ma60 > 0.25 },
-    { id: 'W2', check: ctx => ctx.prev && ctx.prev2 && ctx.prev3 && ctx.prev.close > ctx.prev.open && ctx.prev2.close > ctx.prev2.open && ctx.item.close > ctx.item.open && ctx.prev.vol > ctx.prev2.vol && ctx.item.vol < ctx.prev.vol },
+    { id: 'W2', check: ctx => ctx.prev && ctx.prev2 && ctx.prev3 && ctx.prev.close > ctx.prev.open && ctx.prev2.close > ctx.prev2.open && ctx.item.close > ctx.item.open && ctx.prev.vol > ctx.prev2.vol && getEffectiveDailyBarVolume(ctx.item) < ctx.prev.vol },
     { id: 'W3', check: ctx => checkVolumePriceStalling(ctx) },
     { id: 'W4', check: ctx => checkVolumeRiseDivergence(ctx) }
 ];
@@ -785,32 +960,37 @@ function getPostEventBuyScoreContext(idx, full, ind, triggerDay, strategy = STRA
     // 计分事件必须在窗口内；B8的三日佐证只受事件与本轮重置日约束，不受计分窗口截断。
     const companionStartDay = waveStockDaily ? Math.max(afterEvent, resetDay + 1) : firstDay;
     const excludedSignals = new Set(options.excludedSignals || []);
-    const usedSignals = new Set();
     const groupBest = new Map();
     for (let day = firstDay; day <= idx; day++) {
         for (const signal of full?.[day]?._signals || []) {
-            if (usedSignals.has(signal) || !signal.startsWith('B') || !strategy?.buySignals?.includes(signal)) continue;
+            if (!signal.startsWith('B') || !strategy?.buySignals?.includes(signal)) continue;
             if (excludedSignals.has(signal)) continue;
             // 双底第二底是当天的低吸修复候选，不能像持续性趋势信号一样长期充当事件后恢复积分。
             if (signal === 'B20' && idx - day > 1) continue;
             if (!isWindowBuySignalEligible(signal, day, full, strategy, companionStartDay)) continue;
             const invalidation = getWindowSignalInvalidation(signal, day, idx, full, ind, strategy);
             if (invalidation && invalidation.reason !== 'local-price-break') continue;
+            const intact = !invalidation;
             const score = getSignalScore(signal, strategy);
             const groupKey = getScoreGroupKey(strategy, signal);
             const existing = groupBest.get(groupKey);
-            if (!existing || score > existing.score) groupBest.set(groupKey, {
-                signal,
-                score,
-                groupKey,
-                day,
-                signalDate: full?.[day]?.date || '',
-                dayOffset: idx - day
-            });
-            usedSignals.add(signal);
+            const existingIntact = existing ? existing.intact !== false : false;
+            if (!existing
+                || score > existing.score
+                || (score === existing.score && (intact || !existingIntact) && day >= existing.day)) {
+                groupBest.set(groupKey, {
+                    signal,
+                    score,
+                    groupKey,
+                    day,
+                    signalDate: full?.[day]?.date || '',
+                    dayOffset: idx - day,
+                    intact
+                });
+            }
         }
     }
-    const signals = Array.from(groupBest.values());
+    const signals = Array.from(groupBest.values()).map(({ intact: _intact, ...item }) => item);
     return {
         score: signals.reduce((sum, item) => sum + item.score, 0),
         signals
@@ -979,26 +1159,40 @@ function calculateAllSignals(idx, full, ind) {
     }
     const buySignalResetIdx = Math.max(lastExitIdx, lastPositionExitIdx);
     
-    let windowSignals = [], invalidatedWindowSignals = [], localBreakWindowSignals = []; const usedSignals = new Set(), groupBest = new Map();
+    let invalidatedWindowSignals = [];
+    const latestWindowSignals = new Map(), localBreakBySignal = new Map(), groupBest = new Map();
     for(let i = Math.max(0, idx - S.windowDays + 1); i <= idx; i++) {
         (full[i]?._signals || []).forEach(sig => {
-            if(!usedSignals.has(sig)) {
-                if(sig.startsWith('L') && S.exitSignals?.includes(sig)
-                    && !isWaveL10TrendHandoffSignal(full, i, sig, S)
-                    && !isWaveMA20TrendDefenseSignal(full, i, sig, S)) { windowSignals.push({day: i, signal: sig}); usedSignals.add(sig); }
-                else if(sig.startsWith('B') && S.buySignals?.includes(sig) && i > buySignalResetIdx && isWindowBuySignalEligible(sig, i, full, S, waveStockDaily ? buySignalResetIdx + 1 : 0)) {
-                    const invalidation = getWindowSignalInvalidation(sig, i, idx, full, ind, S);
-                    if (invalidation?.reason === 'local-price-break') localBreakWindowSignals.push(invalidation);
-                    else if (invalidation) { invalidatedWindowSignals.push(invalidation); return; }
-                    const score = getSignalScore(sig, S), groupKey = getScoreGroupKey(S, sig), existing = groupBest.get(groupKey);
-                    if(!existing || score > existing.score) groupBest.set(groupKey, { score, signal: sig, day: i, groupKey });
-                    windowSignals.push({day: i, signal: sig}); usedSignals.add(sig);
+            if(sig.startsWith('L') && S.exitSignals?.includes(sig)
+                && !isWaveL10TrendHandoffSignal(full, i, sig, S)
+                && !isWaveMA20TrendDefenseSignal(full, i, sig, S)) {
+                if (!latestWindowSignals.has(sig)) latestWindowSignals.set(sig, { day: i, signal: sig });
+            } else if(sig.startsWith('B') && S.buySignals?.includes(sig) && i > buySignalResetIdx && isWindowBuySignalEligible(sig, i, full, S, waveStockDaily ? buySignalResetIdx + 1 : 0)) {
+                const invalidation = getWindowSignalInvalidation(sig, i, idx, full, ind, S);
+                if (invalidation && invalidation.reason !== 'local-price-break') { invalidatedWindowSignals.push(invalidation); return; }
+                const intact = !invalidation;
+                const prevSig = latestWindowSignals.get(sig);
+                if (!prevSig || intact || !prevSig.intact) {
+                    latestWindowSignals.set(sig, { day: i, signal: sig, intact });
+                    if (invalidation?.reason === 'local-price-break') localBreakBySignal.set(sig, invalidation);
+                    else localBreakBySignal.delete(sig);
+                }
+                const score = getSignalScore(sig, S), groupKey = getScoreGroupKey(S, sig), existing = groupBest.get(groupKey);
+                const existingIntact = existing ? existing.intact !== false : false;
+                if(!existing
+                    || score > existing.score
+                    || (score === existing.score && (intact || !existingIntact) && i >= existing.day)) {
+                    groupBest.set(groupKey, { score, signal: sig, day: i, groupKey, intact });
                 }
             }
         });
     }
-    
-    const windowScoreSignals = Array.from(groupBest.values()).map(item => ({
+    const windowSignals = Array.from(latestWindowSignals.values())
+        .map(({ day, signal }) => ({ day, signal }))
+        .sort((a, b) => a.day - b.day);
+    const localBreakWindowSignals = Array.from(localBreakBySignal.values());
+
+    const windowScoreSignals = Array.from(groupBest.values()).map(({ intact: _intact, ...item }) => ({
         ...item,
         dayOffset: idx - item.day,
         signalDate: full?.[item.day]?.date || ''
@@ -1086,7 +1280,9 @@ function strategyUsesUnconditionalExitCombo(strategy = STRATEGY) {
 
 function checkUnconditionalExit(idx, full, ind) {
     if(idx < 5 || !full[idx] || !strategyUsesUnconditionalExitCombo(STRATEGY) || !(full[idx]._signals || []).includes('L3')) return false;
-    for(let i = idx; i >= Math.max(0, idx - 4); i--) if((full[i]?._signals || []).includes('L10')) return true;
+    for(let i = idx; i >= Math.max(0, idx - 4); i--) {
+        if((full[i]?._signals || []).includes('L10') && !isWaveL10TrendHandoffSignal(full, i, 'L10', STRATEGY)) return true;
+    }
     return false;
 }
 

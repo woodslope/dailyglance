@@ -8,8 +8,34 @@
     const signalTypes = {
         buy: { title: '买入信号', className: 'buy', note: '进入买入窗口并参与积分计算。', empty: '当前策略没有配置买入信号。' },
         exit: { title: '离场信号', className: 'exit', note: '用于降低仓位、离场或阻止继续加仓。', empty: '当前策略没有配置离场信号。' },
-        warning: { title: '预警信号', className: 'warning', note: '用于提示风险或限制，不单独等同于卖出。', empty: '当前策略没有配置预警信号。' }
+        warning: { title: '预警信号', className: 'warning', note: '用于提示风险或限制，不单独等同于卖出。', empty: '当前策略没有配置预警信号。' },
+        auxiliary: { title: '辅助配置信号', className: 'warning', note: '出现在策略子规则配置中，不单独计入基础买入积分。', empty: '当前策略没有配置额外辅助信号。' }
     };
+
+    function collectAuxiliarySignals(strategy) {
+        const topLevel = new Set([
+            ...(Array.isArray(strategy?.buySignals) ? strategy.buySignals : []),
+            ...(Array.isArray(strategy?.exitSignals) ? strategy.exitSignals : []),
+            ...(Array.isArray(strategy?.warningSignals) ? strategy.warningSignals : [])
+        ]);
+        const found = new Set();
+        const visit = value => {
+            if (!value) return;
+            if (typeof value === 'string') {
+                if (/^(?:B|L|W)\d+$/.test(value) && !topLevel.has(value)) found.add(value);
+                return;
+            }
+            if (Array.isArray(value)) {
+                value.forEach(visit);
+                return;
+            }
+            if (typeof value === 'object') {
+                Object.values(value).forEach(visit);
+            }
+        };
+        visit(strategy);
+        return [...found].sort((a, b) => a[0].localeCompare(b[0]) || (parseInt(a.slice(1), 10) - parseInt(b.slice(1), 10)));
+    }
 
     function getSignalScore(signal, strategy) {
         return Number(strategy?.signalWeights?.[signal] ?? signalScores[signal] ?? 0);
@@ -46,7 +72,7 @@
 
     function signalGroup(type, strategy) {
         const meta = signalTypes[type];
-        const signals = strategy[`${type}Signals`];
+        const signals = type === 'auxiliary' ? collectAuxiliarySignals(strategy) : strategy[`${type}Signals`];
         const count = Array.isArray(signals) ? signals.length : 0;
         return `<article class="signal-group ${meta.className}">
             <header class="signal-group-header"><div><h3>${esc(meta.title)}</h3><p>${esc(meta.note)}</p></div><strong class="signal-count mono">${count}</strong></header>
@@ -72,7 +98,7 @@
 
 
     function renderSignals(strategy) {
-        document.getElementById('signalGroups').innerHTML = ['buy', 'exit', 'warning'].map(type => signalGroup(type, strategy)).join('');
+        document.getElementById('signalGroups').innerHTML = ['buy', 'exit', 'warning', 'auxiliary'].map(type => signalGroup(type, strategy)).join('');
     }
 
     function renderScores(strategy) {

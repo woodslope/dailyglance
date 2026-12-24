@@ -1,9 +1,9 @@
 /* DailyGlance [0] - production strategy configuration. Keep classic script order. */
 // Strategy parameters live here so ordinary UI changes do not imply a strategy-file change.
 
-const APP_BUILD = '2026-12-17-01';
-const SIGNAL_VERSION = 'v4.2.51';
-const WAVE_GOVERNANCE_VERSION = 'wave-regime-v17';
+const APP_BUILD = '2026-12-24-01';
+const SIGNAL_VERSION = 'v4.2.52';
+const WAVE_GOVERNANCE_VERSION = 'wave-regime-v18';
 window.__DG_BUILD__ = APP_BUILD;
 
 const ACTIVE_STRATEGY_NAME = '波段抄底型';
@@ -127,6 +127,15 @@ STRATEGIES['波段抄底型'].waveRejectionProtection.ma5ProfitExit = {
     sourcePositions: [30, 50],
     minimumPriorCloseProfit: 0.08,
     maximumCloseLocation: 0.25
+};
+
+// 高浮盈+放量冲高回落：已有持仓仍有较高浮盈时放量触及近20日压力后回落，直接止盈清仓。
+STRATEGIES['波段抄底型'].waveHighProfitBlowoffExit = {
+    minimumCloseProfitRatio: 0.20,
+    minimumVolumeRatio: 1.5,
+    pressureLookbackDays: 20,
+    pressureToleranceRatio: 0.98,
+    minimumGivebackRangeRatio: 0.40
 };
 
 // 上涨趋势止盈后：允许此前两根K线回踩、当日企稳确认，只恢复30%，不改变原始B6/B11。
