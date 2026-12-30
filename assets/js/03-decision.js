@@ -1,5 +1,5 @@
 // 本地决策语义兼容戳：仅失效派生结果，不同步应用或信号发布版本。
-const WAVE_DECISION_STATE_VERSION = 'wave-decision-v14';
+const WAVE_DECISION_STATE_VERSION = 'wave-decision-v15';
 
 // 决策上下文只暴露当前事实和上一状态；历史读取有明确截止日，不复制整条行情。
 const wavePolicySnapshots = new WeakMap();
@@ -1875,6 +1875,7 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
     let entryBlockers = null;
     let upperRejectionApplied = false;
     let appliedPeakCap = null;
+    let appliedPeakReclaimGuard = null;
 
     // 迁移期不为历史持仓倒推建仓事实；只有新治理创建的生命周期才接管后续加减仓。
     if (prevPos > 0 && !lifecycle) {
@@ -2155,6 +2156,43 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
         }
         // 后续箱体退档等分支也不能把已经限制到试探仓的局部失效重新抬高。
         if (signalBreakOnly) position = Math.min(position, signalBreakHoldCap);
+        // 波峰确认减仓后，收盘未站回该压力前，仅 B6/B11 回踩确认不加回；站回压力或出现 B4/B14 突破才解除。
+        const reclaimGuardCfg = strategy?.wavePeakReclaimGuard;
+        if (reclaimGuardCfg && state.strategy === '波段抄底型' && state.mode === 'stock' && state.period === 'daily') {
+            const guard = full.__peakReclaimGuard || (full.__peakReclaimGuard = { pending: null, lastIndex: -1 });
+            if (guard.lastIndex < 0 || idx < guard.lastIndex) guard.pending = null;
+            guard.lastIndex = idx;
+            if (prevPos <= 0) {
+                guard.pending = null;
+            } else {
+                if (guard.pending && close > guard.pending.level) guard.pending = null;
+                const confirmSignals = reclaimGuardCfg.confirmationSignals || ['B6', 'B11'];
+                const breakoutSignals = reclaimGuardCfg.breakoutSignals || ['B4', 'B14'];
+                if (guard.pending && position > prevPos
+                    && rawSignals.some(signal => confirmSignals.includes(signal))
+                    && !rawSignals.some(signal => breakoutSignals.includes(signal))) {
+                    appliedPeakReclaimGuard = {
+                        pressure: guard.pending.level,
+                        cutIndex: guard.pending.cutIndex,
+                        cutDate: guard.pending.cutDate,
+                        requestedPosition: position,
+                        limitedTo: prevPos
+                    };
+                    position = prevPos;
+                    governanceReason = `前次波峰减仓压力${formatPriceLevel(guard.pending.level)}尚未收复，本次回踩确认不加回`;
+                }
+            }
+            if (position < prevPos) {
+                const peakCut = (reclaimGuardCfg.requireConfirmedPeak !== true || candidate?.wavePeak?.confirmed === true)
+                    && appliedPeakCap && Number(appliedPeakCap.limit) === position
+                    && Number(candidate?.wavePeak?.level) > 0;
+                guard.pending = peakCut
+                    ? { level: Number(candidate.wavePeak.level), cutIndex: idx, cutDate: item.date || '' }
+                    : null;
+            } else if (position > prevPos) {
+                guard.pending = null;
+            }
+        }
         if (lifecycle && position > 0) { lifecycle.stage = position === 80 ? 'trend' : (position === 50 ? 'confirmation' : 'entry'); lifecycle.positionLayer = position; }
     }
 
@@ -2201,6 +2239,7 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
             frozenLocalDefense: lifecycle?.localDefense ?? null, frozenHardDefense: lifecycle?.hardDefense ?? null,
             entryDefense: lifecycle?.entryDefense ?? null, entryDefenseSource: lifecycle?.entryDefenseSource || '',
             ...(candidate?.wavePeak?.confirmed && { appliedPeakCap }),
+            ...(appliedPeakReclaimGuard && { appliedPeakReclaimGuard }),
             ...(entryBlockers && { entryBlockers }),
             supportSource: lifecycle?.supportSource || '', appliedRegimeCap, mainEvent: governanceReason, blockReason: governanceBlockReason, nextCondition
         }
@@ -2399,6 +2438,199 @@ function commitWaveDecision(context, decision) {
     return { ...data, actionCode, exitStateCode:getExitStateCode(decision.exit), ...presentDecisionAction(actionCode,decision.position,context.previousPosition),
         waveState:captureWaveDecisionState(context.scope,data,context.previousState) };
 }
+function findLastProfitExitForReclaim(idx, full, maximumWaitTradingDays) {
+    const start = Math.max(0, idx - Math.max(1, Number(maximumWaitTradingDays) || 60));
+    for (let day = idx - 1; day >= start; day--) {
+        const item = full?.[day]?._decision;
+        if (!item) continue;
+        if (Number(item.position) > 0) return null;
+        if (item.bsMark === 'S' && Number(item.prevAdv) > 0) {
+            const protection = item.waveRejectionProtection || {};
+            const blowoff = item.waveHighProfitBlowoffExit || {};
+            const profitExit = blowoff.applied === true
+                || (protection.eventType === 'mature_profit_rejection' && ['triggered', 'locked'].includes(protection.status));
+            if (!profitExit) return null;
+            const referenceHigh = Number(protection.triggerHigh ?? blowoff.high);
+            const exitLow = Number(protection.triggerLow ?? blowoff.low);
+            if (!(referenceHigh > 0) || !(exitLow > 0)) return null;
+            return {
+                exitIndex: day,
+                exitDate: full[day].date || protection.triggerDate || '',
+                exitType: blowoff.applied === true ? 'high_profit_blowoff_exit' : 'mature_profit_rejection',
+                exitClose: Number(protection.triggerClose ?? blowoff.close ?? full[day].close),
+                exitLow,
+                referenceHigh
+            };
+        }
+        if (Number(item.prevAdv) > 0) return null;
+    }
+    return null;
+}
+
+function applyWaveProfitReclaimPostGuard(idx, full, prevPos, decision, context, strategy) {
+    if (!decision || state.strategy !== '波段抄底型' || state.mode !== 'stock' || state.period !== 'daily') return decision;
+    if (!decision.waveContext?.inScope) return decision;
+    const bar = full?.[idx];
+    const close = Number(bar?.close), high = Number(bar?.high), low = Number(bar?.low);
+    const indicators = context ? getWaveEvaluationSources(context).indicators : state.indicators;
+    const ma20 = Number(indicators?.ma?.[20]?.[idx]);
+    const holdCfg = strategy?.waveProfitReclaimHold;
+    const reentryCfg = strategy?.waveProfitReclaimReentry;
+
+    if (prevPos > 0 && Number(decision.position) === 0 && holdCfg) {
+        const previousDecision = full?.[idx - 1]?._decision;
+        const lifecycle = previousDecision?.waveContext?.lifecycle;
+        const isReclaimPosition = lifecycle?.active === true
+            && (lifecycle.entryMode === 'profit-reclaim' || lifecycle.entryDefenseSource === 'profit-reclaim-low');
+        const protection = decision.waveRejectionProtection || {};
+        const suppressedEvent = ['fresh_entry_hard_break', 'fresh_entry_downside_failure', 'fresh_entry_failure'].includes(protection.eventType)
+            && ['triggered', 'pending_hard_break'].includes(protection.status);
+        const hardDefense = Number(lifecycle?.hardDefense);
+        const aboveHard = Number.isFinite(close) && Number.isFinite(hardDefense) && close >= hardDefense;
+        const aboveMa = Number.isFinite(close) && Number.isFinite(ma20) && ma20 > 0 && close >= ma20;
+        if (isReclaimPosition && suppressedEvent && aboveHard && aboveMa) {
+            const defenseLine = Math.max(hardDefense, ma20);
+            const previousWave = previousDecision?.waveContext || {};
+            const previousDefense = previousWave.effectiveDefense;
+            const reason = `止盈收复底仓持有：收盘${formatPriceLevel(close)}守住max(冻结硬防守${formatPriceLevel(hardDefense)}, MA20 ${formatPriceLevel(ma20)})=${formatPriceLevel(defenseLine)}，不按首次建仓破低/失败保护离场`;
+            const next = {
+                ...decision,
+                position: prevPos,
+                exit: { level: '无明确离场', detail: '暂无明确离场信号' },
+                positionDriver: reason,
+                ...(Number.isFinite(decision.waveRiskCap?.limit) && decision.waveRiskCap.limit < prevPos ? {
+                    waveRiskCap: { limit: prevPos, reason: '止盈收复底仓持有允许维持原仓', replacedLimit: decision.waveRiskCap.limit, replacedReason: decision.waveRiskCap.reason || '' }
+                } : {}),
+                waveRejectionProtection: {
+                    active: false, status: 'superseded', eventType: protection.eventType, heldBy: 'profit-reclaim-hold',
+                    originalStatus: protection.status, triggerDay: idx, triggerDate: bar.date || '',
+                    triggerHigh: high, triggerLow: low, triggerClose: close,
+                    entryDay: protection.entryDay, entryDate: protection.entryDate || '', entryAge: protection.entryAge,
+                    entrySignalLow: protection.entrySignalLow, sourcePosition: prevPos, targetPosition: prevPos,
+                    recoveryPending: false, recoveryHoldRemaining: 0
+                },
+                waveContext: {
+                    ...decision.waveContext,
+                    lifecycle: { ...lifecycle, stage: lifecycle.stage || 'entry', positionLayer: prevPos },
+                    stage: lifecycle.stage || 'entry',
+                    positionLayer: prevPos,
+                    frozenLocalDefense: Number(previousWave.frozenLocalDefense ?? lifecycle.localDefense),
+                    frozenHardDefense: hardDefense,
+                    entryDefense: Number(previousWave.entryDefense ?? lifecycle.localDefense),
+                    entryDefenseSource: lifecycle.entryDefenseSource || 'profit-reclaim-low',
+                    supportSource: lifecycle.supportSource || 'profit-reclaim-low',
+                    effectiveDefense: getWaveEffectiveDefense(decision.waveContext, { ...lifecycle, hardDefense }, strategy)
+                        || { type: 'frozen-hard', level: hardDefense, source: lifecycle.entryDefenseSource || 'profit-reclaim-low' },
+                    mainEvent: reason,
+                    blockReason: ''
+                },
+                wavePositionStage: {
+                    ...(decision.wavePositionStage || {}), inScope: true, stage: lifecycle.stage || 'entry',
+                    allowedPosition: prevPos, requestedPosition: prevPos, previousPosition: prevPos,
+                    increaseApplied: false, limited: false, triggerSignal: '', triggerSignals: [],
+                    freshGroupCount: 0, reason
+                },
+                waveProfitReclaimHold: {
+                    applied: true, date: bar.date || '', index: idx, prevPos,
+                    entryIndex: lifecycle.entryDay, entryDate: lifecycle.entryDate, entryClose: lifecycle.entryClose,
+                    exitDate: full?.[lifecycle.entryDay]?._decision?.waveProfitReclaimReentry?.exitDate || '',
+                    exitType: full?.[lifecycle.entryDay]?._decision?.waveProfitReclaimReentry?.exitType || '',
+                    exitLow: Number(full?.[lifecycle.entryDay]?._decision?.waveProfitReclaimReentry?.exitLow),
+                    exitHigh: Number(full?.[lifecycle.entryDay]?._decision?.waveProfitReclaimReentry?.referenceHigh) || 0,
+                    localDefense: Number(lifecycle.localDefense), hardDefense, movingAverage: ma20, defenseLine,
+                    close, high, low,
+                    suppressedEventType: protection.eventType, suppressedStatus: protection.status,
+                    suppressedTargetPosition: protection.targetPosition, suppressedEntryAge: protection.entryAge,
+                    conditions: { closeAboveHardDefense: aboveHard, closeAboveMovingAverage: aboveMa }
+                }
+            };
+            return commitWaveDecision(context, next);
+        }
+    }
+
+    if (prevPos <= 0 && Number(decision.position) === 0 && reentryCfg) {
+        const protection = decision.waveRejectionProtection || {};
+        const protectionClear = reentryCfg.requireProtectionReleased !== true
+            || !protection || !['triggered', 'locked'].includes(protection.status);
+        const meta = context ? getWaveContextSignalMeta(context) : null;
+        const rawSignals = Array.isArray(bar?._signals) ? bar._signals : [];
+        const riskBlocked = rawSignals.some(signal => ['W2', 'W3'].includes(signal));
+        const signalsClear = reentryCfg.requireNoWarningOrExit !== true
+            || (meta && !(meta.exitSignals || []).length && !(meta.warningSignals || []).length && !meta.inCooldown && !riskBlocked);
+        const exit = findLastProfitExitForReclaim(idx, full, reentryCfg.maximumWaitTradingDays);
+        if (!exit || !protectionClear || !signalsClear) return decision;
+        const age = idx - exit.exitIndex;
+        const volumeRows = full.slice(Math.max(0, idx - 5), idx);
+        const averageVolume = volumeRows.length
+            ? volumeRows.reduce((sum, row) => sum + (Number(row?.vol) || 0), 0) / volumeRows.length : 0;
+        const volumeRatio = averageVolume > 0 ? (Number(bar?.vol) || 0) / averageVolume : 0;
+        const maPeriod = Math.max(1, Number(reentryCfg.movingAveragePeriod) || 20);
+        const movingAverage = Number(indicators?.ma?.[maPeriod]?.[idx]);
+        const conditions = {
+            ageValid: age >= 1 && age <= Number(reentryCfg.maximumWaitTradingDays || 60),
+            reclaimedExitHigh: close > exit.referenceHigh,
+            volumeExpanded: Number.isFinite(volumeRatio) && volumeRatio >= Number(reentryCfg.minimumVolumeRatio || 1.2),
+            aboveMovingAverage: Number.isFinite(movingAverage) && movingAverage > 0 && close > movingAverage,
+            protectionClear,
+            signalsClear
+        };
+        if (!Object.values(conditions).every(Boolean)) return decision;
+        const localDefense = low;
+        const hardDefense = Math.min(localDefense, exit.exitLow);
+        if (!(localDefense > 0) || !(hardDefense > 0) || !(hardDefense < close)) return decision;
+        const entryPosition = Number(reentryCfg.entryPosition) || 30;
+        const hardCaps = [decision.positionCap?.limit, decision.waveContext?.appliedRegimeCap?.limit]
+            .map(Number).filter(Number.isFinite);
+        if (hardCaps.some(limit => entryPosition > limit)) return decision;
+        const oldRiskCap = decision.waveRiskCap;
+        const wave = decision.waveContext || {};
+        const regime = wave.regime || 'transition';
+        const reason = `止盈S（${exit.exitDate}高${formatPriceLevel(exit.referenceHigh)}）后收复确认：收盘${formatPriceLevel(close)}站上S日高点、量比${volumeRatio.toFixed(2)}、站上MA${maPeriod} ${formatPriceLevel(movingAverage)}，建立${entryPosition}%试探仓，防守${formatPriceLevel(hardDefense)}`;
+        const lifecycle = {
+            active: true, entryRegime: regime,
+            entrySignals: [...rawSignals], entrySignalGroups: [],
+            entryDay: idx, entryDate: bar.date || '', entryClose: close,
+            localDefense, hardDefense, entryDefense: localDefense, entryDefenseSource: 'profit-reclaim-low',
+            supportSource: 'profit-reclaim-low', entryMode: 'profit-reclaim', stage: 'entry', positionLayer: entryPosition,
+            upperObservation: null, breakoutPressure: null, breakoutRetested: false, breakoutDay: null,
+            breakoutDate: '', breakoutRetestDay: null, breakoutRetestDate: ''
+        };
+        const next = {
+            ...decision,
+            position: entryPosition,
+            exit: { level: '无明确离场', detail: '暂无明确离场信号' },
+            positionDriver: [decision.positionDriver, reason].filter(Boolean).join('；'),
+            ...(Number.isFinite(oldRiskCap?.limit) && oldRiskCap.limit < entryPosition ? {
+                waveRiskCap: { limit: entryPosition, reason: '止盈收复确认允许30%试探仓', replacedLimit: oldRiskCap.limit, replacedReason: oldRiskCap.reason || '' }
+            } : {}),
+            waveContext: {
+                ...wave, inScope: true, lifecycle, stage: 'entry', positionLayer: entryPosition,
+                frozenLocalDefense: localDefense, frozenHardDefense: hardDefense,
+                entryDefense: localDefense, entryDefenseSource: 'profit-reclaim-low', supportSource: 'profit-reclaim-low',
+                effectiveDefense: getWaveEffectiveDefense({ ...wave, inScope: true }, lifecycle, strategy)
+                    || { type: 'frozen-hard', level: hardDefense, source: 'profit-reclaim-low' },
+                mainEvent: reason, blockReason: ''
+            },
+            wavePositionStage: {
+                ...(decision.wavePositionStage || {}), inScope: true, stage: 'entry',
+                allowedPosition: entryPosition, requestedPosition: entryPosition, previousPosition: 0,
+                increaseApplied: false, limited: false, triggerSignal: '', triggerSignals: [],
+                freshGroupCount: 0, reason
+            },
+            waveProfitReclaimReentry: {
+                applied: true, date: bar.date || '', index: idx,
+                exitIndex: exit.exitIndex, exitDate: exit.exitDate, exitType: exit.exitType,
+                exitClose: exit.exitClose, exitLow: exit.exitLow, referenceHigh: exit.referenceHigh,
+                age, close, high, low, volumeRatio, ma20: movingAverage,
+                localDefense, hardDefense, conditions,
+                rawSignals: [...rawSignals]
+            }
+        };
+        return commitWaveDecision(context, next);
+    }
+    return decision;
+}
+
 function computeDecisionForIndex(idx, full, prevPos) {
     const waveStock = state.strategy === '波段抄底型' && state.mode === 'stock' && state.period === 'daily';
     const context = waveStock ? getWaveEvaluationContext(idx,full,prevPos) : null;
@@ -2408,7 +2640,8 @@ function computeDecisionForIndex(idx, full, prevPos) {
     const approved = inScope ? { ...asWavePositionRequest(governed), phase:'governed' } : governed;
     // 旧研究hook的旧形状在这里显式导入；正常生产始终返回带批准记录的请求。
     if (inScope && governed?.kind !== 'wave-position-request') recordWaveApproval(context,approved);
-    const decision = finalizeWaveDecisionState(idx, full, prevPos,approved,context);
+    let decision = finalizeWaveDecisionState(idx, full, prevPos,approved,context);
+    if (inScope && decision) decision = applyWaveProfitReclaimPostGuard(idx, full, prevPos, decision, context, STRATEGY);
     if (decision) decision._marketContextKey = getMarketContextKey();
     if (decision?.waveContext?.inScope) {
         const stamped = { ...decision, waveGovernanceVersion: WAVE_GOVERNANCE_VERSION, waveRecoveryVersion: WAVE_RECOVERY_STATE_VERSION, waveDecisionStateVersion: WAVE_DECISION_STATE_VERSION };

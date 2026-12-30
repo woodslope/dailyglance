@@ -1,9 +1,9 @@
 /* DailyGlance [0] - production strategy configuration. Keep classic script order. */
 // Strategy parameters live here so ordinary UI changes do not imply a strategy-file change.
 
-const APP_BUILD = '2026-12-29-01';
-const SIGNAL_VERSION = 'v4.2.53';
-const WAVE_GOVERNANCE_VERSION = 'wave-regime-v19';
+const APP_BUILD = '2026-12-30-01';
+const SIGNAL_VERSION = 'v4.2.54';
+const WAVE_GOVERNANCE_VERSION = 'wave-regime-v20';
 window.__DG_BUILD__ = APP_BUILD;
 
 const ACTIVE_STRATEGY_NAME = '波段抄底型';
@@ -136,6 +136,29 @@ STRATEGIES['波段抄底型'].wavePeakPressure = {
     approachToleranceRatio: 0.02,
     maximumCloseBreakoutRatio: 0.02,
     requirePreviousCloseNotAbove: true
+};
+
+// 波峰确认减仓后压力未收复前，仅 B6/B11 回踩确认不加回；站回压力或 B4/B14 突破后解除。
+STRATEGIES['波段抄底型'].wavePeakReclaimGuard = {
+    confirmationSignals: ['B6', 'B11'],
+    breakoutSignals: ['B4', 'B14'],
+    requireConfirmedPeak: true
+};
+
+// 止盈类S后收复止盈日高点并放量站上MA20，建立30%试探仓；底仓只认 max(冻结硬防守, MA20) 收盘破位。
+STRATEGIES['波段抄底型'].waveProfitReclaimReentry = {
+    stocksOnly: true,
+    minimumVolumeRatio: 1.2,
+    movingAveragePeriod: 20,
+    maximumWaitTradingDays: 60,
+    entryPosition: 30,
+    requireProtectionReleased: true,
+    requireNoWarningOrExit: true
+};
+STRATEGIES['波段抄底型'].waveProfitReclaimHold = {
+    movingAveragePeriod: 20,
+    requireCloseAboveHardDefense: true,
+    requireCloseAboveMovingAverage: true
 };
 
 // 高浮盈+放量冲高回落：已有持仓仍有较高浮盈时放量触及近20日压力后回落，直接止盈清仓。

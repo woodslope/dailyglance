@@ -118,7 +118,19 @@ function getStockDecisionSummary(meta, decision) {
     }
     // 在这里一次选定主因；仓位说明与后续条件只翻译该事件，不再分别挑选信号。
     let event = 'position-path', reason = '', eventFocus = '', profitWait = null;
-    if (waveStructureExit) {
+    if (decision?.waveProfitReclaimReentry?.applied && isEntry) {
+        event = 'profit-reclaim-reentry';
+        stateLabel = '止盈后收复建仓';
+        observation = '轻仓观察';
+        reason = decision.waveContext?.mainEvent || '止盈清仓后收复止盈日高点并放量站上MA20，建立30%试探仓';
+        eventFocus = `本轮按收复日低点重新冻结防守，收盘跌破冻结硬防守位${formatPriceLevel(decision.waveProfitReclaimReentry?.hardDefense)}或出现离场信号时再离场；首次最多30%，不按旧止盈保护回填。`;
+    } else if (decision?.waveProfitReclaimHold?.applied && position > 0) {
+        event = 'profit-reclaim-hold';
+        stateLabel = '止盈底仓持有';
+        observation = '轻仓观察';
+        reason = decision.waveContext?.mainEvent || '止盈收复底仓仍守住max(冻结硬防守, MA20)，不按首次建仓破低/失败保护离场';
+        eventFocus = `继续持有${position}%，收盘跌破max(冻结硬防守位${formatPriceLevel(decision.waveProfitReclaimHold?.hardDefense)}, MA20 ${formatPriceLevel(decision.waveProfitReclaimHold?.movingAverage)})或出现其他离场信号时，再按规则降至0%。`;
+    } else if (waveStructureExit) {
         event = 'wave-structure-hard-break';
         stateLabel = '结构破位离场';
         reason = `收盘跌破${waveStructureExit.label}${waveStructureExit.price}，${positionToZeroText}，先空仓防守`;

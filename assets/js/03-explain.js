@@ -1479,6 +1479,8 @@ function formatStockConclusionPosition(code, ctx) {
         }
         case 'rejection-locked': return positionResultCopy('局部保护尚未解除，当前只获准', `保留${position}%`, '，旧积分不能直接回补仓位');
         case 'recovery-pending': return positionResultCopy('本日未获准恢复仓位，', chg());
+        case 'profit-reclaim-reentry': return positionResultCopy('止盈收复确认建立新试探仓，', `策略参考仓位由0%提高至${position}%`, '，不沿用旧止盈保护');
+        case 'profit-reclaim-hold': return positionResultCopy('止盈收复底仓仍守住max(冻结硬防守, MA20)，', `维持${position}%`);
         case 'rejection-delayed-pullback': return positionResultCopy('跨日回踩确认只恢复最多30%试探仓，不按清仓前的仓位回填；', `当前策略参考仓位为${position}%`);
         case 'rejection-recovering': return positionResultCopy(['new-entry', 'mature-profit-stale-reset'].includes(waveRejection.reentryRoute) && previousPosition === 0 && position > 0
                 ? '新交易首次最多30%，按本轮新防守位独立管理风险，' : '风险解除后按分步恢复规则执行，', `当前策略参考仓位为${position}%`);

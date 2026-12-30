@@ -1,6 +1,6 @@
 // [3E] 波段建仓否决与风险事件保护 (Wave Entry Veto & Rejection Protection)
 // 恢复状态的兼容戳只失效旧派生决策，不同步应用/信号发布版本。
-const WAVE_RECOVERY_STATE_VERSION = 'wave-recovery-v5';
+const WAVE_RECOVERY_STATE_VERSION = 'wave-recovery-v6';
 
 function hasUnresolvedWaveFlatExitProtection(protection) {
     return protection?.targetPosition === 0
