@@ -567,7 +567,7 @@ function checkSupportReclaim(ctx, strategy) {
 
 function getWavePeakContext(idx, full, ind, meta = null) {
     const empty = {
-        status: 'none', candidate: false, confirmed: false, sources: [], level: null,
+        status: 'none', candidate: false, confirmed: false, sources: [], level: null, overheadLevel: null,
         triggerDay: idx, triggerDate: full?.[idx]?.date || '', reason: ''
     };
     if (!full?.[idx] || state.strategy !== '波段抄底型') return empty;
@@ -575,17 +575,34 @@ function getWavePeakContext(idx, full, ind, meta = null) {
     const high = Number(item.high), low = Number(item.low), close = Number(item.close), open = Number(item.open);
     const range = high - low;
     if (![high, low, close, open].every(Number.isFinite) || range <= 0) return empty;
-    const sources = [];
-    const dailyPivot = state.period === 'weekly' ? null : getRecentConfirmedPressureHigh(idx, full, 60, 2);
-    if (dailyPivot && high >= dailyPivot.value * 0.98) sources.push({ type: 'daily-pivot', level: dailyPivot.value, day: dailyPivot.day, date: full?.[dailyPivot.day]?.date || '' });
+    const isWaveStockDaily = state.mode === 'stock' && state.period === 'daily';
+    const peakCfg = isWaveStockDaily ? (STRATEGY?.wavePeakPressure || null) : null;
+    const prevClose = isWaveStockDaily && peakCfg?.requirePreviousCloseNotAbove !== false && idx > 0
+        ? Number(full[idx - 1]?.close)
+        : NaN;
+    const lowerRatio = 1 - Math.max(0, Number(peakCfg?.approachToleranceRatio ?? 0.02));
+    const closeUpperRatio = peakCfg
+        ? 1 + Math.max(0, Number(peakCfg.maximumCloseBreakoutRatio ?? 0.02))
+        : Infinity;
+    const overheadCandidates = [];
+    const dailyPivot = state.period === 'weekly' ? null : getRecentConfirmedPressureHigh(idx, full, 60, 2, prevClose);
+    if (dailyPivot) overheadCandidates.push({ type: 'daily-pivot', level: dailyPivot.value, day: dailyPivot.day, date: full?.[dailyPivot.day]?.date || '' });
     const weeks = state.period === 'weekly'
         ? full.slice(0, idx + 1)
         : (typeof convertDailyToWeekly === 'function' ? getCalendarWeeksUntil(full, idx) : []);
-    const weeklyPivot = getRecentConfirmedPressureHigh(weeks.length - 1, weeks, 26, 1);
-    if (weeklyPivot && high >= weeklyPivot.value * 0.98) sources.push({ type: 'weekly-pivot', level: weeklyPivot.value, day: weeklyPivot.day, date: weeks?.[weeklyPivot.day]?.date || '' });
+    const weeklyPivot = getRecentConfirmedPressureHigh(weeks.length - 1, weeks, 26, 1, prevClose);
+    if (weeklyPivot) overheadCandidates.push({ type: 'weekly-pivot', level: weeklyPivot.value, day: weeklyPivot.day, date: weeks?.[weeklyPivot.day]?.date || '' });
     const weeklyHigh = weeks?.length ? Math.max(...weeks.slice(Math.max(0, weeks.length - 26), -1).map(row => Number(row?.high) || 0)) : 0;
-    if (weeklyHigh > 0 && high >= weeklyHigh * 0.98) sources.push({ type: 'weekly-range', level: weeklyHigh, day: null, date: '' });
-    if (!sources.length) return empty;
+    if (weeklyHigh > 0 && !(Number.isFinite(prevClose) && prevClose > weeklyHigh)) {
+        overheadCandidates.push({ type: 'weekly-range', level: weeklyHigh, day: null, date: '' });
+    }
+    const overheadAboveClose = overheadCandidates.map(s => Number(s.level)).filter(v => Number.isFinite(v) && v >= close);
+    const overheadLevel = overheadAboveClose.length ? Math.min(...overheadAboveClose) : null;
+    const sources = overheadCandidates.filter(source => {
+        const level = Number(source.level);
+        return Number.isFinite(level) && level > 0 && high >= level * lowerRatio && close <= level * closeUpperRatio;
+    });
+    if (!sources.length) return { ...empty, overheadLevel };
     const upperShadow = high - Math.max(open, close);
     const lowerShadow = Math.min(open, close) - low;
     const closeLocation = (close - low) / range;
@@ -599,6 +616,7 @@ function getWavePeakContext(idx, full, ind, meta = null) {
         confirmed: reversalEvidence,
         sources,
         level: Math.max(...sources.map(source => Number(source.level)).filter(Number.isFinite)),
+        overheadLevel,
         triggerDay: idx,
         triggerDate: item.date || '',
         upperShadowRangeRatio: upperShadow / range,

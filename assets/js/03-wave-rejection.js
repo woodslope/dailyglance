@@ -1,6 +1,6 @@
 // [3E] 波段建仓否决与风险事件保护 (Wave Entry Veto & Rejection Protection)
 // 恢复状态的兼容戳只失效旧派生决策，不同步应用/信号发布版本。
-const WAVE_RECOVERY_STATE_VERSION = 'wave-recovery-v4';
+const WAVE_RECOVERY_STATE_VERSION = 'wave-recovery-v5';
 
 function hasUnresolvedWaveFlatExitProtection(protection) {
     return protection?.targetPosition === 0
@@ -691,31 +691,35 @@ function getWaveBaseRejectionProtectionContext(idx, full, meta, prevPos, targetP
 }
 
 function getWaveMA5ProfitExitContext(idx, full, prevPos, targetPosition, rule) {
-    if (!rule || !rule.sourcePositions.includes(prevPos) || !(targetPosition > 0) || idx < rule.priorBarsAboveMA5) return null;
+    const minHoldDays = Math.max(1, Number(rule?.minimumHoldingDays) || Number(rule?.priorBarsAboveMA5) || 3);
+    if (!rule || !rule.sourcePositions.includes(prevPos) || !(targetPosition > 0) || idx < minHoldDays) return null;
     const previous = full[idx - 1]?._decision;
     const lifecycle = previous?.waveContext?.lifecycle;
     const protection = previous?.waveRejectionProtection;
     if (!lifecycle?.active || !Number.isInteger(lifecycle.entryDay) || !(lifecycle.entryClose > 0)
-        || idx - lifecycle.entryDay < rule.priorBarsAboveMA5
+        || idx - lifecycle.entryDay < minHoldDays
         || protection?.active || protection?.recoveryPending || protection?.status === 'recovery_hold') return null;
 
-    const bar = full[idx], yesterday = full[idx - 1], earlier = full[idx - 2];
+    const bar = full[idx], yesterday = full[idx - 1];
     const ma5 = state.indicators?.ma?.[5];
     const isFlatGapDown = bar?.high === bar?.low && Number.isFinite(Number(yesterday?.close)) && bar.close < yesterday.close;
-    if (!bar || bar._isLive || !(ma5?.[idx] > 0 && bar.close > lifecycle.entryClose && bar.close < ma5[idx]
-        && bar.close < yesterday.low && (bar.high > bar.low || isFlatGapDown)
-        && yesterday.high < earlier.high && yesterday.close < earlier.close)) return null;
-    const support = Math.min(...full.slice(idx - rule.supportLookback, idx).map(row => Number(row.low)));
-    const closeLocation = bar.high > bar.low ? (bar.close - bar.low) / (bar.high - bar.low) : (isFlatGapDown ? 0 : 1);
-    if (!(support > 0 && bar.close <= support && closeLocation <= rule.maximumCloseLocation)) return null;
+    const isBearishOrGapDown = bar && (bar.close < bar.open || isFlatGapDown);
+    if (!bar || bar._isLive || bar._isCachedLive || !yesterday) return null;
+    if (!(ma5?.[idx] > 0 && bar.close > lifecycle.entryClose && bar.close < ma5[idx])) return null;
+    if (rule.requireBearishOrGapDown !== false && !isBearishOrGapDown) return null;
+    const lookback = Math.max(1, Number(rule.supportLookback) || 1);
+    const support = Math.min(...full.slice(idx - lookback, idx).map(row => Number(row.low)));
+    if (rule.requireCloseBelowYesterdayLow !== false && !(support > 0 && bar.close <= support)) return null;
 
     let recentCloseProfit = -Infinity;
-    for (let day = idx - rule.priorBarsAboveMA5; day < idx; day++) {
-        if (!(ma5[day] > 0 && full[day].close >= ma5[day] && full[day]._decision?.position > 0)) return null;
-        recentCloseProfit = Math.max(recentCloseProfit, full[day].close / lifecycle.entryClose - 1);
+    for (let day = lifecycle.entryDay; day < idx; day++) {
+        if (full[day]?._decision?.position > 0 && Number.isFinite(Number(full[day]?.close))) {
+            recentCloseProfit = Math.max(recentCloseProfit, full[day].close / lifecycle.entryClose - 1);
+        }
     }
     // 除法和减1会把恰好达标的浮盈表示成略低于门槛；只容忍浮点精度误差。
     if (recentCloseProfit < rule.minimumPriorCloseProfit - Number.EPSILON) return null;
+    const closeLocation = bar.high > bar.low ? (bar.close - bar.low) / (bar.high - bar.low) : (isFlatGapDown ? 0 : 1);
     // 单独记录破线证据，但复用成熟止盈状态机；最终S仍由统一提交链按仓位跨零生成。
     return {
         active: true, status: 'triggered', eventType: 'mature_profit_rejection',

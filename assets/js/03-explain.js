@@ -310,7 +310,10 @@ function getWaveEventEvidenceText(waveRejection) {
     const eventDate = waveRejection?.triggerDate || '当日';
     const ma5Exit = waveRejection?.ma5ProfitExit;
     if (ma5Exit) {
-        return `前一日高点与收盘价已下移，${eventDate}收盘${formatPriceLevel(waveRejection.triggerClose)}跌破5日线${formatPriceLevel(ma5Exit.ma5)}，也未站稳近两日支撑${formatPriceLevel(ma5Exit.support)}，且收在当天低位`;
+        const priorProfitText = Number.isFinite(Number(ma5Exit.recentCloseProfit))
+            ? `本轮收盘浮盈曾达${formatRatioPercent(ma5Exit.recentCloseProfit)}`
+            : '本轮持仓已达止盈浮盈门槛';
+        return `${priorProfitText}，${eventDate}收盘${formatPriceLevel(waveRejection.triggerClose)}有效跌破5日线${formatPriceLevel(ma5Exit.ma5)}及前一日支撑${formatPriceLevel(ma5Exit.support)}`;
     }
     const entryDate = waveRejection?.entryDate || '';
     const entryCloseLabel = entryDate ? `${entryDate}买入收盘` : '买入日收盘';
@@ -774,6 +777,26 @@ function getDecisionDefenseDisplay(decision) {
         return { type: 'b11-structure', level: decision.b11StructureDefense.structureLevel, label: '结构防守位' };
     }
     return valid(decision?.risk?.stop) ? { type: 'general', level: decision.risk.stop, label: '防守位' } : null;
+}
+
+// 展示只读最终决策记录的压力位：优先对齐波峰候选/确认压力位、有效横盘箱体上沿或上方未突破确认高点，
+// 避免正文提示波峰压力位时，底部胶囊却显示含当日最高价的近20日极值造成冲突。
+function getDecisionPressureDisplay(decision) {
+    const valid = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
+    const peak = decision?.wavePeak;
+    if ((peak?.candidate || peak?.confirmed) && valid(peak?.level)) {
+        return { type: 'wave-peak', level: peak.level, label: '压力区' };
+    }
+    const wave = decision?.waveContext;
+    if (wave?.inScope && wave.regime === 'range' && wave.box?.valid && valid(wave.boxPressure)) {
+        return { type: 'box-upper-edge', level: wave.boxPressure, label: '压力区' };
+    }
+    if (wave?.inScope && valid(peak?.overheadLevel)) {
+        return { type: 'overhead-pivot', level: peak.overheadLevel, label: '压力区' };
+    }
+    return valid(decision?.risk?.pressure)
+        ? { type: 'general', level: decision.risk.pressure, label: '压力区' }
+        : null;
 }
 
 function getWaveExpiryObservationFailureContext(observation, meta, exit) {

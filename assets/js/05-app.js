@@ -256,7 +256,7 @@ function calculateBacktestSummary(full, options = {}) {
 async function runBacktest() {
     if(state.mode !== 'stock' || !state.id) return customAlert("请先选择并查看一只具体的股票后再运行回测。");
     
-    const confirmedFull = state.rawData[state.id]; 
+    const confirmedFull = state.rawData[state.id];
     if(!confirmedFull || confirmedFull.length < 100) return customAlert("历史数据不足，无法生成可信的历史回放。");
     
     const prevPeriod = state.period; 

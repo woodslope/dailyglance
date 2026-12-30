@@ -1,5 +1,5 @@
 // 本地决策语义兼容戳：仅失效派生结果，不同步应用或信号发布版本。
-const WAVE_DECISION_STATE_VERSION = 'wave-decision-v13';
+const WAVE_DECISION_STATE_VERSION = 'wave-decision-v14';
 
 // 决策上下文只暴露当前事实和上一状态；历史读取有明确截止日，不复制整条行情。
 const wavePolicySnapshots = new WeakMap();
@@ -1212,7 +1212,7 @@ function evaluateBasePositionRequest(idx, full, prevPos, context) {
     const waveDriver = waveRejectionProtection.entryDayVeto
         ? '建仓日触及下降均线压力并长上影受阻，取消本次试探建仓，原清仓保护仍有效'
         : waveRejectionProtection.ma5ProfitExit ? ({
-        triggered: '浮盈持仓先走弱，收盘再破5日线及短期支撑，止盈离场',
+        triggered: '本轮曾达止盈浮盈门槛，收盘有效跌破5日线及前一日低点，止盈离场',
         locked: '5日线止盈后的恢复条件尚未满足，不用旧积分立即买回',
         released: '5日线止盈后的局部保护已解除',
         recovery_pending: '5日线止盈后仍需确认建仓条件',

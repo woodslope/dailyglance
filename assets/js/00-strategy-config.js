@@ -1,9 +1,9 @@
 /* DailyGlance [0] - production strategy configuration. Keep classic script order. */
 // Strategy parameters live here so ordinary UI changes do not imply a strategy-file change.
 
-const APP_BUILD = '2026-12-24-01';
-const SIGNAL_VERSION = 'v4.2.52';
-const WAVE_GOVERNANCE_VERSION = 'wave-regime-v18';
+const APP_BUILD = '2026-12-29-01';
+const SIGNAL_VERSION = 'v4.2.53';
+const WAVE_GOVERNANCE_VERSION = 'wave-regime-v19';
 window.__DG_BUILD__ = APP_BUILD;
 
 const ACTIVE_STRATEGY_NAME = '波段抄底型';
@@ -120,13 +120,22 @@ STRATEGIES['波段抄底型'].waveRejectionProtection.strongFreshRecovery.eventT
 ];
 STRATEGIES['波段抄底型'].waveRejectionProtection.strongFreshRecovery.minimumEventAgeTradingDays = 5;
 
-// 盈利波段先走弱、后收破MA5与短期支撑，沿用成熟止盈后的恢复规则。
+// 盈利波段本轮曾达浮盈门槛后，确认日收阴（或跳空一字跌停）有效跌破MA5与前一日低点即止盈，沿用成熟止盈恢复规则。
 STRATEGIES['波段抄底型'].waveRejectionProtection.ma5ProfitExit = {
+    minimumHoldingDays: 3,
     priorBarsAboveMA5: 3,
-    supportLookback: 2,
+    supportLookback: 1,
     sourcePositions: [30, 50],
     minimumPriorCloseProfit: 0.08,
-    maximumCloseLocation: 0.25
+    requireCloseBelowYesterdayLow: true,
+    requireBearishOrGapDown: true
+};
+
+// 波峰防守仅采用前一日收盘尚未突破的上方确认压力位，排除脚下旧高点与收盘真突破K线。
+STRATEGIES['波段抄底型'].wavePeakPressure = {
+    approachToleranceRatio: 0.02,
+    maximumCloseBreakoutRatio: 0.02,
+    requirePreviousCloseNotAbove: true
 };
 
 // 高浮盈+放量冲高回落：已有持仓仍有较高浮盈时放量触及近20日压力后回落，直接止盈清仓。

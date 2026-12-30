@@ -286,11 +286,13 @@ function getWaveShortRepairContext(idx, full, meta, rawSignals, exit, prevPos, w
     };
 }
 
-function getStockTrendPositionCap(idx, full, ind, position, wavePositionStage = null, waveShortRepair = null) {
+function getStockTrendPositionCap(idx, full, ind, position, wavePositionStage = null, waveShortRepair = null, prevPos = 0) {
     if (state.mode !== 'stock') return null;
+    const ma5 = Number(ind?.ma?.[5]?.[idx]);
     const ma20 = Number(ind?.ma?.[20]?.[idx]);
     const ma60 = Number(ind?.ma?.[60]?.[idx]);
     const ma20Prev = Number(ind?.ma?.[20]?.[Math.max(0, idx - 5)]);
+    const ma20Yesterday = Number(ind?.ma?.[20]?.[idx - 1]);
     const close = Number(full?.[idx]?.close);
     const hasTrendData = [close, ma20, ma60, ma20Prev].every(Number.isFinite);
     let limit = 50;
@@ -300,12 +302,20 @@ function getStockTrendPositionCap(idx, full, ind, position, wavePositionStage = 
         const strongBottomConfirmation = wavePositionStage?.stage === 'confirmation'
             && Number(wavePositionStage?.previousPosition) <= 0
             && ['B19', 'multi-reversal'].includes(wavePositionStage?.triggerSignal);
-        limit = (strongBottomConfirmation || shortRepairEligible) ? 50 : 30;
+        const shortRepairHolding = state.strategy === '波段抄底型'
+            && state.period === 'daily'
+            && Number(prevPos) >= 50
+            && full?.[idx - 1]?._decision?.waveContext?.lifecycle?.active === true
+            && [ma5, ma20Yesterday].every(Number.isFinite)
+            && close >= ma20 && ma5 >= ma20 && ma20 >= ma20Yesterday;
+        limit = (strongBottomConfirmation || shortRepairEligible || shortRepairHolding) ? 50 : 30;
         reason = strongBottomConfirmation
             ? '当日强底部结构已经确认，允许建立50%确认仓，但不直接进入80%趋势仓'
             : (shortRepairEligible
                 ? `${waveShortRepair.reason}，高仓位上限50%`
-                : '个股处于中期下降趋势，高仓位上限30%');
+                : (shortRepairHolding
+                    ? '短期均线修复持续有效，确认仓上限50%'
+                    : '个股处于中期下降趋势，高仓位上限30%'));
     } else if (hasTrendData && close > ma20 && ma20 > ma60 && ma20 >= ma20Prev) {
         return null;
     } else if (hasTrendData) {
@@ -316,7 +326,7 @@ function getStockTrendPositionCap(idx, full, ind, position, wavePositionStage = 
 
 function getPositionCap(meta, prevPos, position, idx, full, ind, wavePositionStage = null, waveShortRepair = null) {
     const caps = [];
-    const trendCap = getStockTrendPositionCap(idx, full, ind, position, wavePositionStage, waveShortRepair);
+    const trendCap = getStockTrendPositionCap(idx, full, ind, position, wavePositionStage, waveShortRepair, prevPos);
     if (trendCap) caps.push(trendCap);
     // 波段个股首次也可建议80%，同一高档位不能因昨日为空仓而跳过W4上限。
     const waveStockEntry = prevPos === 0 && state.strategy === '波段抄底型'
@@ -456,7 +466,7 @@ function getLowerWavePositionStep(position, steps = [0, 30, 50, 80]) {
     return eligible.length ? eligible[eligible.length - 1] : 0;
 }
 
-function getRecentConfirmedPressureHigh(idx, full, lookbackDays = 20, pivotDays = 2) {
+function getRecentConfirmedPressureHigh(idx, full, lookbackDays = 20, pivotDays = 2, minimumCloseReference = NaN) {
     const start = Math.max(pivotDays, idx - Math.max(1, lookbackDays));
     for (let day = idx - pivotDays - 1; day >= start; day--) {
         const value = Number(full?.[day]?.high);
@@ -468,7 +478,9 @@ function getRecentConfirmedPressureHigh(idx, full, lookbackDays = 20, pivotDays 
                 break;
             }
         }
-        if (confirmed) return { day, value };
+        if (!confirmed) continue;
+        if (Number.isFinite(minimumCloseReference) && minimumCloseReference > value) continue;
+        return { day, value };
     }
     return null;
 }

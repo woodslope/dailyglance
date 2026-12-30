@@ -1423,6 +1423,11 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
     const visibleDefenseLabel = defenseDisplay?.label || '防守位';
     const visibleDefenseLevel = defenseDisplay?.level;
     const showDefensePill = !!defenseDisplay && (!waveGoverned || Number(decision.position) > 0);
+    const pressureDisplay = typeof getDecisionPressureDisplay === 'function'
+        ? getDecisionPressureDisplay(decision)
+        : null;
+    const visiblePressureLabel = pressureDisplay?.label || '压力区';
+    const visiblePressureLevel = pressureDisplay?.level ?? decision.risk?.pressure;
 
     const actionPanelHtml = `
         <div class="action-panel ${panelClass}">
@@ -1461,7 +1466,7 @@ function generateAnalysisHTML(idx, full, meta, openRiskNote = getNextOpenRiskNot
                     <span>${visibleDefenseLabel}</span><strong class="mono">${fmt(visibleDefenseLevel)}</strong>
                 </div>` : ''}
                 <div class="level-pill">
-                    <span>压力区</span><strong class="mono">${fmt(decision.risk.pressure)}</strong>
+                    <span>${visiblePressureLabel}</span><strong class="mono">${fmt(visiblePressureLevel)}</strong>
                 </div>
             </div>
         </div>
