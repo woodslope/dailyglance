@@ -1,5 +1,5 @@
 // 本地决策语义兼容戳：仅失效派生结果，不同步应用或信号发布版本。
-const WAVE_DECISION_STATE_VERSION = 'wave-decision-v15';
+const WAVE_DECISION_STATE_VERSION = 'wave-decision-v16';
 
 // 决策上下文只暴露当前事实和上一状态；历史读取有明确截止日，不复制整条行情。
 const wavePolicySnapshots = new WeakMap();
@@ -2165,7 +2165,17 @@ function evaluateWaveRegimeRequest(idx, full, prevPos, candidate, strategy, cont
             if (prevPos <= 0) {
                 guard.pending = null;
             } else {
-                if (guard.pending && close > guard.pending.level) guard.pending = null;
+                if (guard.pending) {
+                    const guardAge = idx - Number(guard.pending.cutIndex);
+                    const guardAtr = Number(getWaveAtr14At(idx, full));
+                    const distanceDecay = Number.isFinite(guardAtr) && guardAtr > 0
+                        && close <= guard.pending.level - Number(reclaimGuardCfg.distanceAtr ?? 2) * guardAtr;
+                    const timeDecay = guardAge > Number(reclaimGuardCfg.maximumAgeTradingDays ?? 20);
+                    const recentPivot = getRecentConfirmedPressureHigh(idx, full, 60, 2);
+                    const pivotDecay = reclaimGuardCfg.releaseOnNewConfirmedPivot !== false
+                        && !!recentPivot && Number(recentPivot.day) > Number(guard.pending.cutIndex);
+                    if (distanceDecay || timeDecay || pivotDecay || close > guard.pending.level) guard.pending = null;
+                }
                 const confirmSignals = reclaimGuardCfg.confirmationSignals || ['B6', 'B11'];
                 const breakoutSignals = reclaimGuardCfg.breakoutSignals || ['B4', 'B14'];
                 if (guard.pending && position > prevPos

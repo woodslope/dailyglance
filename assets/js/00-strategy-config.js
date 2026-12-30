@@ -1,9 +1,9 @@
 /* DailyGlance [0] - production strategy configuration. Keep classic script order. */
 // Strategy parameters live here so ordinary UI changes do not imply a strategy-file change.
 
-const APP_BUILD = '2026-12-30-01';
-const SIGNAL_VERSION = 'v4.2.54';
-const WAVE_GOVERNANCE_VERSION = 'wave-regime-v20';
+const APP_BUILD = '2026-12-30-02';
+const SIGNAL_VERSION = 'v4.2.55';
+const WAVE_GOVERNANCE_VERSION = 'wave-regime-v21';
 window.__DG_BUILD__ = APP_BUILD;
 
 const ACTIVE_STRATEGY_NAME = '波段抄底型';
@@ -138,11 +138,14 @@ STRATEGIES['波段抄底型'].wavePeakPressure = {
     requirePreviousCloseNotAbove: true
 };
 
-// 波峰确认减仓后压力未收复前，仅 B6/B11 回踩确认不加回；站回压力或 B4/B14 突破后解除。
+// 波峰确认减仓后压力未收复前，仅 B6/B11 回踩确认不加回；站回压力、B4/B14 突破或旧压力衰减后解除。
 STRATEGIES['波段抄底型'].wavePeakReclaimGuard = {
     confirmationSignals: ['B6', 'B11'],
     breakoutSignals: ['B4', 'B14'],
-    requireConfirmedPeak: true
+    requireConfirmedPeak: true,
+    distanceAtr: 2,
+    maximumAgeTradingDays: 20,
+    releaseOnNewConfirmedPivot: true
 };
 
 // 止盈类S后收复止盈日高点并放量站上MA20，建立30%试探仓；底仓只认 max(冻结硬防守, MA20) 收盘破位。
