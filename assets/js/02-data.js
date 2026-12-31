@@ -311,15 +311,25 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 const historyRefreshMeta = new Map();
 const historySourceCircuits = new Map();
 const CN_MARKET_HOLIDAYS = new Set([
-    // 2026 mainland exchange holidays, from SSE/SZSE yearly market-close notices.
+    // 工作日休市日，来源为沪深交易所年度休市安排通知；周末由 isTradingDay 单独排除。
     '2026-01-01', '2026-01-02',
     '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-02-23',
     '2026-04-06',
     '2026-05-01', '2026-05-04', '2026-05-05',
     '2026-06-19',
     '2026-09-25',
-    '2026-10-01', '2026-10-02', '2026-10-05', '2026-10-06', '2026-10-07'
+    '2026-10-01', '2026-10-02', '2026-10-05', '2026-10-06', '2026-10-07',
+    // 2027 年依据上证函〔2026〕4229号 / 深证会〔2026〕492号（2026-12-23 发布）。
+    '2027-01-01',
+    '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10', '2027-02-11', '2027-02-12',
+    '2027-04-05',
+    '2027-05-03', '2027-05-04', '2027-05-05',
+    '2027-06-09',
+    '2027-09-15',
+    '2027-10-01', '2027-10-04', '2027-10-05', '2027-10-06', '2027-10-07'
 ]);
+// 已维护休市表的年份；新增年度表后自动视为已覆盖，无需改判断逻辑。
+const CN_MARKET_HOLIDAY_YEARS = new Set([...CN_MARKET_HOLIDAYS].map(day => day.slice(0, 4)));
 
 function getBJDate() { return new Date(new Date().toLocaleString("en-US", {timeZone: "Asia/Shanghai"})); }
 function finiteMarketNumber(value, fallback = NaN) {
@@ -336,7 +346,8 @@ function isValidMarketDate(date) {
 }
 function getTradingCalendarInfo(date = getTodayDate()) {
     const year = isValidMarketDate(date) ? Number(date.slice(0, 4)) : 0;
-    return { year, covered: year === 2026, inferred: year !== 2026 };
+    const covered = CN_MARKET_HOLIDAY_YEARS.has(String(year));
+    return { year, covered, inferred: !covered };
 }
 function formatBJDate(date = getBJDate()) { return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`; }
 function getTodayDate() { return formatBJDate(getBJDate()); }
@@ -562,10 +573,6 @@ function getVisibleQuoteChangeBase(id, visibleData = getVisibleQuoteData(id)) {
     if (visibleData?.length > 1) return visibleData[visibleData.length - 2].close;
     // 没有有效昨收时不以开盘价伪造涨跌幅。
     return null;
-}
-
-function getLiveOverlayCacheKey(id) {
-    return `${SYS_CONFIG.LIVE_OVERLAY_CACHE_KEY}:${id}`;
 }
 
 let liveOverlayCacheBatchDepth = 0;
@@ -2098,84 +2105,6 @@ function scheduleCachedFetchRefreshApply(id) {
             PERF.end(perfTrace, { status: 'applied', path: status });
         });
     }, 32);
-}
-
-function getFinalVerdict(decision) {
-    const action = decision.simpleAction;
-    if (['清仓离场', '规避风险'].includes(action)) return { label:'强制防守', text:'核心防守或破位信号触发，严格规避系统性风险。' };
-    if (action === '执行离场') return { label:'主动撤退', text:'上行动能衰退或环境走弱，建议清空敞口，耐心等待。' };
-    if (action === '持币观望') return { label:'防守等待', text:'市场环境或个股动能不足，空仓观望为主。' };
-    if (action === '防守减仓') return { label:'控制敞口', text:'系统判定风险上升或动能衰减，建议主动降低持仓比例。' };
-    if (['轻仓建仓', '缓慢加仓'].includes(action)) return { label:'低吸试错', text:'左侧异动或动能初显，建议控制上限，小仓位试探。' };
-    if (['积极建仓', '顺势加仓'].includes(action)) return { label:'把握主升', text:'量价结构共振向好，动能充沛，可积极获取趋势利润。' };
-    if (['谨慎持有', '轻仓持有'].includes(action)) return { label:'轻仓观望', text:'处于震荡或分歧期，胜率盈亏比偏低，底仓持有观察。' };
-    if (['顺势抱单', '积极持有'].includes(action)) return { label:'趋势进攻', text:'处于主升或多头排列中，依托均线及防守位顺势持有。' };
-    return { label:'状态检测', text:'量化系统持续推演中...' };
-}
-
-function getHoldingDisplayStatus(status) {
-    const map = {
-        '持仓观察': '观望等待',
-        '弱势套牢': '弱势承压',
-        '结构转强': '结构转强',
-        '破位防守': '破位防守'
-    };
-    return map[status] || status;
-}
-
-function getExitDisplayLevel(level, hasContext = false) {
-    const map = {
-        '清仓防守': '清仓防守',
-        '强离场': '强制离场',
-        '减仓观察': '防守观察',
-        '延续防守': '防守延续',
-        '无明确离场': hasContext ? '防守观察' : '未触发离场'
-    };
-    return map[level] || level;
-}
-
-function getActionDisplayText(action) {
-    const map = {
-        '减仓观察': '防守观察',
-        '延续防守': '防守延续',
-        '弱势套牢': '弱势承压',
-        '破位防守': '破位防守',
-        '结构转强': '结构转强'
-    };
-    return map[action] || action;
-}
-
-function getRelativeStrength(stockData, date) {
-    const marketData = state.rawData.sh || [];
-    if(!stockData?.length || marketData.length < 25) return null;
-    const sIdx = findDateIndex(stockData, date, state.id);
-    const mIdx = findDateIndex(marketData, date, 'sh');
-    if(sIdx < 20 || mIdx < 20) return null;
-    const stockBase = stockData[sIdx - 20]?.close;
-    const marketBase = marketData[mIdx - 20]?.close;
-    if(!stockBase || !marketBase) return null;
-    const stockRet = (stockData[sIdx].close - stockBase) / stockBase * 100;
-    const marketRet = (marketData[mIdx].close - marketBase) / marketBase * 100;
-    const diff = stockRet - marketRet;
-    let label = '跟随大盘';
-    if(diff >= 5) label = '强于大盘';
-    else if(diff <= -5) label = '弱于大盘';
-    return { stockRet, marketRet, diff, label };
-}
-
-function getHoldingDiagnosis(idx, full, ind, meta, decision) {
-    const rs = getRelativeStrength(full, full[idx]?.date);
-    let status = '持仓观察', action = '按原策略执行，不主动补仓。';
-    if(decision.exit.level === '清仓防守' || decision.exit.level === '强离场') { 
-        status = '破位防守'; action = '优先处理风险部位，果断执行纪律止损。'; 
-    } else if(rs?.diff <= -5 && decision.position <= 30) { 
-        status = '弱势套牢'; action = '跌破趋势支撑，反弹无量时优先降仓或调仓。'; 
-    } else if(meta.windowScore >= STRATEGY.buyThreshold) { 
-        status = '结构转强'; action = '已有仓位按防守位管理，新仓仍看策略阈值。'; 
-    }
-    const rsText = rs ? `${rs.label}，20日相对大盘 ${rs.diff >= 0 ? '+' : ''}${rs.diff.toFixed(1)}%` : '相对强弱样本不足';
-    const toneClass = status === '破位防守' ? 'text-bear' : (status === '弱势套牢' ? 'text-warn' : (status === '结构转强' ? 'text-bull' : 'text-main'));
-    return { status, displayStatus: getHoldingDisplayStatus(status), action, displayAction: getActionDisplayText(action), rsText, toneClass };
 }
 
 async function clearAllCache() {

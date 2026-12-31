@@ -151,27 +151,6 @@ function getRiskContext(idx, full, ind) {
     return { score: Math.max(0, Math.round(score)), level, coef, flags, atrPct, distMA20, drawdown, support: low20, pressure: high20, watch: ma20 || close, stop: Math.min(Math.max(low20, close - atr * 2), close), ma60: ma60 || null };
 }
 
-function getRiskAdjustmentDetails(risk = {}) {
-    const flags = Array.isArray(risk.flags) ? risk.flags : [];
-    const details = [];
-    const drawdown = Number(risk.drawdown);
-    const atrPct = Number(risk.atrPct);
-    const distMA20 = Number(risk.distMA20);
-    const hasHeatFlag = flags.includes('短线偏热') || flags.includes('偏离MA20过远');
-    if (hasHeatFlag && Number.isFinite(distMA20)) details.push(`收盘价高于MA20 ${(distMA20 * 100).toFixed(1)}%`);
-    if (flags.includes('跌破MA20较深') && Number.isFinite(distMA20)) details.push(`收盘价低于MA20 ${(Math.abs(distMA20) * 100).toFixed(1)}%`);
-    if ((flags.includes('回撤较深') || drawdown > 0.07) && Number.isFinite(drawdown)) details.push(`近20日高点回撤 ${(drawdown * 100).toFixed(1)}%`);
-    if ((flags.includes('波动偏高') || flags.includes('波动过高') || atrPct > 0.025) && Number.isFinite(atrPct)) details.push(`14日波动 ${(atrPct * 100).toFixed(1)}%`);
-    flags.forEach(flag => {
-        if (!['短线偏热', '偏离MA20过远', '跌破MA20较深', '回撤较深', '波动偏高', '波动过高'].includes(flag)) details.push(flag);
-    });
-    if (hasHeatFlag && !Number.isFinite(distMA20)) details.push(flags.includes('偏离MA20过远') ? '偏离MA20过远' : '短线偏热');
-    if (flags.includes('跌破MA20较深') && !Number.isFinite(distMA20)) details.push('跌破MA20较深');
-    if (flags.includes('回撤较深') && !Number.isFinite(drawdown)) details.push('回撤较深');
-    if ((flags.includes('波动偏高') || flags.includes('波动过高')) && !Number.isFinite(atrPct)) details.push(flags.includes('波动过高') ? '波动过高' : '波动偏高');
-    return details;
-}
-
 function hasShortTermHeatRisk(meta, risk) {
     const flags = risk?.flags || [];
     return flags.includes('短线偏热')
@@ -210,27 +189,6 @@ function evaluateExitSeverity(meta, idx, full, ind, waveContext = null) {
         if (hasRecentExit) return createExitState(EXIT_STATE.DEFENSIVE, '近期高位释放过防守信号，尚未重获短期均线支撑');
     }
     return createExitState(EXIT_STATE.NONE, '暂未看到需要立即防守的核心离场信号');
-}
-
-function getExitSignalEvidence(meta, decision) {
-    const direct = meta.exitSignals || [];
-    const windowExits = (meta.windowSignals || []).filter(w => w.signal.startsWith('L')).slice(-4).map(w => w.signal);
-    const logicMap = {
-        L1: '跌破短期趋势线',
-        L2: '短中期均线死叉',
-        L3: 'MACD 死叉',
-        L4: '跌破 20 日线',
-        L5: '阴包阳',
-        L6: '连阳后首阴',
-        L7: 'RSI 超买回落',
-        L8: '布林上轨受阻',
-        L9: '高点回撤破位',
-        L10: 'MACD 顶背离'
-    };
-    const directDesc = direct.length ? direct.map(s => `${s} ${logicMap[s] || getUserSignalText(s)}`).join(' / ') : '无直接离场信号';
-    const windowDesc = windowExits.length ? windowExits.map(s => `${s} ${logicMap[s] || getUserSignalText(s)}`).join(' / ') : '近窗内无额外离场形态';
-    const exitText = decision?.exit?.detail || '暂无明确离场依据';
-    return { direct, window: windowExits, directDesc, windowDesc, exitText };
 }
 
 function getPositionDriverText(meta, market, risk, exit, base, position, prevPos, positionCap = null, marketGate = null, riskCapOverride = null) {
@@ -464,29 +422,6 @@ function getPlainDisplayText(text = '') {
         .replace(/[，；]([。！？])/g, '$1')
         .replace(/：\s*，/g, '：')
         .trim();
-}
-
-// 只在风险评估真正压低仓位时才输出一句解释；没有压低时返回空串，由调用方跳过，
-// 避免在“为什么是 X%”里出现一条并未生效的风险限制描述。
-function getPlainRiskAdjustmentText(risk = {}, basePosition, riskCoef, adjustedPosition, positionLabel = '基础仓位', riskCapOverride = null) {
-    const base = Number(basePosition);
-    const cap = Number.isFinite(riskCapOverride) ? riskCapOverride : getRiskPositionCap(risk);
-    const details = getRiskAdjustmentDetails(risk);
-    if (!Number.isFinite(base) || base <= cap) return '';
-    const reasonText = details.length ? details.join('、') : '当前风险偏高';
-    return cap > 0
-        ? `因${reasonText}，${positionLabel}最高按${cap}%档执行`
-        : `因${reasonText}，${positionLabel}归零防守`;
-}
-
-function getRiskCoefficientText(risk = {}) {
-    const cap = getRiskPositionCap(risk);
-    const score = Number(risk.score);
-    const details = getRiskAdjustmentDetails(risk);
-    const evidence = [...details];
-    if (Number.isFinite(score)) evidence.push(`风险评分 ${score}/100`);
-    if (!evidence.length && risk.level && risk.level !== '未知') evidence.push(risk.level);
-    return `风险最高允许${cap}%${evidence.length ? `（${evidence.join('、')}）` : ''}`;
 }
 
 function isWaveHighProfitBlowoffExitDecision(decision, meta = null) {
@@ -1022,48 +957,6 @@ function getStockInvalidCondition(meta, decision, position, hasWarning) {
         return `只要风险降温且不跌破${stopGuard}，可继续观察；若风险继续升高、跌破${stopGuard}，或出现强离场信号，先降仓或离场。`;
     }
     return `只要不跌破${stopGuard}，且不出现强离场信号，当前判断继续有效；若触发其一，先降仓或离场。`;
-}
-
-function getIndexInvalidCondition(meta, decision, position, hasWarning) {
-    const threshold = STRATEGY?.buyThreshold ?? '-';
-    const currentScore = meta?.windowScore ?? 0;
-    const stopText = formatPriceLevel(decision?.risk?.stop);
-    const canShowStop = stopText !== '--';
-    const marketGate = decision?.marketGate || {};
-
-    if (position === 0 && marketGate.type === 'entry-blocked') {
-        return '待沪深300、中证500和中证1000数据补齐并重新允许增加风险后，再结合当前指数动能决定是否提高风险仓位。';
-    }
-
-    if (marketGate.type === 'increase-capped') {
-        const stopGuard = canShowStop ? `若跌破指数防守位 ${stopText}，或再出离场信号，继续降低风险暴露。` : '若再出离场信号，继续降低风险暴露。';
-        return `核心宽基偏弱期间新增风险上限为${marketGate.cap}%；待核心环境改善且指数动能仍有效时，才考虑继续增加。${stopGuard}`;
-    }
-
-    if (position === 0) {
-        const scoreText = threshold === '-' ? '指数动能积分重新达标' : `指数动能积分重新达到 ${threshold}/${threshold}`;
-        const stopGuard = canShowStop ? `若继续跌破指数防守位 ${stopText}，保持低风险暴露。` : '若继续出现防守信号，保持低风险暴露。';
-        const isStrongExit = ['清仓防守', '强离场'].includes(decision?.exit?.level);
-        if (isStrongExit) {
-            const triggerText = meta?.repeatedStrongExit ? '今日指数再次触发强离场，' : '今日指数触发强离场，';
-            return `${triggerText}${getStrongExitCooldownText(meta)}；冷静期结束且${scoreText}后，才重新考虑提高风险仓位。当前积分 ${currentScore}/${threshold}。${stopGuard}`;
-        }
-        if (meta?.inCooldown) {
-            return `${getCooldownProgress(meta).label}；冷静期结束且${scoreText}后，才重新考虑提高风险仓位。当前积分 ${currentScore}/${threshold}。${stopGuard}`;
-        }
-        return `${scoreText}后，才重新考虑提高风险仓位；当前积分 ${currentScore}/${threshold}。${stopGuard}`;
-    }
-
-    if (position <= 30) {
-        const stopGuard = canShowStop ? `指数防守位 ${stopText}` : '短期趋势防守位';
-        return `低风险暴露只在指数重新站回短期趋势且动能继续改善时成立；若跌破${stopGuard}，或再出离场信号，将风险仓位降至 0%。`;
-    }
-
-    const stopGuard = canShowStop ? `指数防守位 ${stopText}` : '指数防守位';
-    if (hasWarning) {
-        return `只要市场风险降温且不跌破${stopGuard}，可维持当前风险仓位；若风险继续升高、跌破${stopGuard}，或出现强离场信号，先降低风险暴露。`;
-    }
-    return `只要不跌破${stopGuard}，且不出现强离场信号，当前市场判断继续有效；若触发其一，先降低风险暴露。`;
 }
 
 function getCurrentRiskSignalText(meta) {

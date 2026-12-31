@@ -49,7 +49,7 @@
 .signal-table td strong { font-weight: 700; }
 .signal-code { display: inline-block; color: var(--blue-text); font-size: var(--text-md); font-weight: 800; }
 .signal-score { color: var(--text-dim); font-weight: 700; }.signal-score.is-active { color: var(--up-color); }
-.signal-group-text, .signal-role { color: var(--text-dim); }
+.signal-group-text { color: var(--text-dim); }
 .strategy-empty { display: block; padding: var(--space-4); color: var(--text-dim); font-size: var(--text-md); }
 .score-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
 .score-rule { padding: var(--space-4); }

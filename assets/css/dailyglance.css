@@ -162,9 +162,7 @@ body { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Sego
 .external-shell { width: min(1180px, 100%); min-height: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: var(--space-6); }
 .external-page-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border-color); }
 .external-page-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); }
-.external-kicker,
 .external-section-kicker { color: var(--blue-text); font-size: var(--text-xs); font-weight: 800; line-height: 1.2; }
-.external-page-copy .external-kicker,
 .external-page-copy h1 { white-space: nowrap; }
 .external-page-copy h1 { margin: 0; font-size: var(--text-2xl); line-height: 1.25; }
 .external-page-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-3); flex-shrink: 0; }
@@ -328,11 +326,6 @@ body { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Sego
 .decision-evidence-head strong { font-size: var(--text-md); font-weight: 800; line-height: 1.2; text-align: right; }
 .weekly-context-list { margin-bottom: var(--space-2); }
 
-.index-dash-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
-.index-dash-card { background: var(--inner-bg); border-radius: var(--radius-sm); padding: var(--space-2); display: flex; justify-content: space-between; align-items: center; border: 1px solid var(--border-light); }
-.index-dash-card .n { font-size: var(--text-base); color: var(--text-dim); font-weight: 500; }
-.index-dash-card .s { font-size: var(--text-lg); font-weight: 700; }
-
 .signal-section-title { font-size: var(--text-sm); font-weight: 600; margin-bottom: var(--space-2); margin-top: var(--space-3);}
 .signal-section-title:first-child { margin-top: 0; }
 .signal-row { display: flex; justify-content: space-between; align-items: center; font-size: var(--text-base); color: var(--text-main); padding: var(--space-2) var(--space-2); background: var(--inner-bg); border-radius: var(--radius-sm); border: 1px solid var(--border-light); transition: background var(--transition-instant); margin-bottom: var(--space-1); }
@@ -416,7 +409,6 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
 .left-list-refresh-status { flex: 0 0 auto; white-space: nowrap; }
 .left-list-refresh-clock { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stock-header + div .nav-list-item:first-child { margin-top: 0; }
-.stock-empty { padding: var(--space-6) var(--space-4); text-align: center; color: var(--text-dim); font-size: var(--text-base); line-height: 1.6; background: var(--inner-bg); border-radius: var(--radius-sm); border: 1px dashed var(--border-color); margin-top: var(--space-2); }
 
 .chart-toolbar { --toolbar-control-height: 34px; display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: var(--space-3); flex-shrink: 0; gap: var(--space-3); flex-wrap: wrap; }
 .mobile-chart-meta, .compact-chart-readout { display: none; }
@@ -611,8 +603,6 @@ button.nav-list-item { width: 100%; appearance: none; background: transparent; c
 .backtest-trade-position { flex: 1.2; text-align: right; }
 .backtest-trade-empty { margin-top: var(--space-4); padding: var(--space-5); border: 1px dashed var(--border-color); border-radius: var(--radius-sm); font-size: var(--text-base); text-align: center; }
 .backtest-boundary-note { margin-top: var(--space-4); font-size: var(--text-xs); line-height: 1.5; text-align: justify; }
-
-.signal-config-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-2); }
 
 .strategy-page-launch { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--inner-bg); }
 .strategy-page-launch .text-dim { display: block; margin-top: 3px; font-size: var(--text-sm); line-height: 1.5; }

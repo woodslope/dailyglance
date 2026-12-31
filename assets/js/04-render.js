@@ -91,10 +91,6 @@ function clearStaleTooltips() {
     Object.values(state.charts).forEach(c => { if (c && c.tooltip) c.tooltip.setActiveElements([], {x: 0, y: 0}); });
 }
 
-function refreshChartsIfNeeded() {
-    Object.values(state.charts).forEach(c => { if (c) { if (typeof c.draw === 'function') c.draw(); else c.update('none'); } });
-}
-
 function clearChartDragPreview() {
     const boxes = document.querySelectorAll('.main-chart-box, .volume-chart-box, .macd-chart-box, .kdj-chart-box, #crosshairOverlay');
     if (!boxes.length) return;

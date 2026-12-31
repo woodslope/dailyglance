@@ -1665,10 +1665,6 @@ function updateWaveBoxRetestLifecycle(lifecycle, idx, item, waveContext) {
     }
 }
 
-function reconcileWaveRecoveryDecision(idx, full, prevPos, decision, strategy = STRATEGY, options = {}) {
-    const request = reconcileWaveRecoveryRequest(idx,full,prevPos,asWavePositionRequest(decision),strategy);
-    return finishWaveRequest(request,prevPos,options.candidateOnly);
-}
 function reconcileWaveRecoveryRequest(idx, full, prevPos, decision, strategy = STRATEGY) {
     const protection = decision?.waveRejectionProtection;
     if (!decision?.waveContext?.inScope || !['released', 'recovery_started', 'recovery_hold'].includes(protection?.status)) return decision;

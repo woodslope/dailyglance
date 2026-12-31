@@ -640,7 +640,6 @@ function _dismissToast(id) {
     toast.classList.remove('show');
     setTimeout(function() { if (toast.parentNode) toast.remove(); }, 300);
 }
-function dismissToast(id) { _dismissToast(id); }
 
 // === P1-5: 数据刷新时间戳 ===
 function markRefreshTime(txn = null, patch = {}) {
